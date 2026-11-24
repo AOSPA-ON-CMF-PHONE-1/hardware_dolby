@@ -1,10 +1,11 @@
-# DolbyAtmos for Nothing Phone (3a) Lite
+# DolbyAtmos for Nothing CMF PHONE 1 (Tetris)
 
-Dolby Atmos (DAX3 `3.7.0.8_r1`) port for **Nothing Phone (3a) Lite (Galaxian)**, with the
+Dolby Atmos (DAX3 `3.7.0.8_r1`) port for **Nothing CMF PHONE 1 (Tetris)
+ **, with the
 Compose-based **DolbyAtmos** control app as the front-end.
 
-- Pinned blobs from **Galaxian, Android 17**
-- **Tested only on `Galaxian`** — other devices may work but are unsupported
+- Pinned blobs from **Tetris, Android 17**
+- **Tested only on `Tetris`** — other devices may work but are unsupported
 
 ## Features
 
@@ -105,7 +106,7 @@ PRODUCT_PACKAGES += \
 Spatial audio needs the spatializer effect, a spatial output mix port, and the feature flag in your
 device tree (example: Galaxian):
 
-- [Galaxian: Enable Dolby Spatial Audio](https://github.com/samakshkambxj/device_nothing_Galaxian/commit/902cdede1dd542ef7b5d5b7384af7a29b64ba009) —
+ [ Enable Dolby Spatial Audio](https://github.com/samakshkambxj/device_nothing_Galaxian/commit/902cdede1dd542ef7b5d5b7384af7a29b64ba009) —
   adds the spatializer effect (`libswspatializer`, uuid `ccd4cf09-…`) to `audio_effects.xml`,
   adds a `spatial output` mix port (PCM_16_BIT / 48000 / stereo, `AUDIO_OUTPUT_FLAG_SPATIALIZER`)
   routed to Speaker, Wired Headset/Headphones and USB, and advertises the
