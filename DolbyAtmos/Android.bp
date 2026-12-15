@@ -26,7 +26,6 @@ android_app {
         "androidx.compose.runtime_runtime",
         "androidx.compose.ui_ui",
         "androidx.preference_preference",
-        "org.lineageos.settings.resources",
     ],
 }
 
