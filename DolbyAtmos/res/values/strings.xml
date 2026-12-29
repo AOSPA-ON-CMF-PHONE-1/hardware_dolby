@@ -115,6 +115,27 @@
     <!-- Compose UI -->
     <string name="dolby_home">Home</string>
     <string name="dolby_equalizer">Equalizer</string>
+    <string name="dolby_volume">Volume</string>
+    <string name="dolby_volume_section_ringer">Ringer mode</string>
+    <string name="dolby_volume_section_primary">Volume levels</string>
+    <string name="dolby_volume_section_system">System volumes</string>
+    <string name="dolby_volume_streams_count">%1$d streams</string>
+    <string name="dolby_volume_ringer_normal">Ring</string>
+    <string name="dolby_volume_ringer_vibrate">Vibrate</string>
+    <string name="dolby_volume_ringer_silent">Silent</string>
+    <string name="dolby_volume_muted">Muted</string>
+    <string name="dolby_volume_percent">%1$d%%</string>
+    <string name="dolby_volume_level_fraction">%1$d / %2$d</string>
+    <string name="dolby_volume_toggle_mute">Toggle mute</string>
+    <string name="dolby_volume_stream_media">Media</string>
+    <string name="dolby_volume_stream_ring">Ring</string>
+    <string name="dolby_volume_stream_notification">Notification</string>
+    <string name="dolby_volume_stream_alarm">Alarm</string>
+    <string name="dolby_volume_stream_call">Voice call</string>
+    <string name="dolby_volume_stream_accessibility">Accessibility</string>
+    <string name="dolby_volume_stream_system">System</string>
+    <string name="dolby_volume_stream_dtmf">Dialpad</string>
+    <string name="dolby_volume_stream_bluetooth_call">Bluetooth call</string>
     <string name="dolby_equalizer_actions">Equalizer actions</string>
     <string name="dolby_more_options">More options</string>
     <string name="dolby_immersive_audio">Immersive audio</string>

@@ -27,6 +27,7 @@ abstract class DolbyBaseActivity : ComponentActivity() {
 
     private val dolbyViewModel: DolbyViewModel by viewModels { DolbyViewModel.Factory }
     private val equalizerViewModel: EqualizerViewModel by viewModels { EqualizerViewModel.Factory }
+    private val volumeViewModel: VolumeViewModel by viewModels { VolumeViewModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -46,6 +47,7 @@ abstract class DolbyBaseActivity : ComponentActivity() {
                 DolbyApp(
                     dolbyViewModel = dolbyViewModel,
                     equalizerViewModel = equalizerViewModel,
+                    volumeViewModel = volumeViewModel,
                     initialTab = initialTab,
                 )
             }
@@ -57,5 +59,6 @@ abstract class DolbyBaseActivity : ComponentActivity() {
         // Pick up changes made by the quick settings tile or another process while we were away.
         dolbyViewModel.refresh()
         equalizerViewModel.reload()
+        volumeViewModel.refresh()
     }
 }

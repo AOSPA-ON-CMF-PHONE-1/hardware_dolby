@@ -90,11 +90,12 @@ import kotlinx.coroutines.launch
 enum class DolbyTab {
     Home,
     Equalizer,
+    Volume,
     Advanced,
 }
 
 /**
- * Hosts the Home, Equalizer and Advanced destinations behind a floating navigation bar.
+ * Hosts the Home, Equalizer, Volume and Advanced destinations behind a floating navigation bar.
  *
  * The scroll states live here so switching tabs does not lose the user's position.
  */
@@ -102,9 +103,11 @@ enum class DolbyTab {
 fun DolbyApp(
     dolbyViewModel: DolbyViewModel,
     equalizerViewModel: EqualizerViewModel,
+    volumeViewModel: VolumeViewModel,
     initialTab: DolbyTab = DolbyTab.Home,
 ) {
     val state by dolbyViewModel.uiState.collectAsState()
+    val volumeState by volumeViewModel.uiState.collectAsState()
     val isRefreshing by dolbyViewModel.isRefreshing.collectAsState()
     val context = LocalContext.current
     val tabs = remember { DolbyTab.entries }
@@ -112,6 +115,7 @@ fun DolbyApp(
     val tab = tabs[pagerState.currentPage]
     val homeScroll = rememberScrollState()
     val equalizerScroll = rememberScrollState()
+    val volumeScroll = rememberScrollState()
     val advancedScroll = rememberScrollState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -121,6 +125,7 @@ fun DolbyApp(
         when (tab) {
             DolbyTab.Home -> homeScroll
             DolbyTab.Equalizer -> equalizerScroll
+            DolbyTab.Volume -> volumeScroll
             DolbyTab.Advanced -> advancedScroll
         }
     var navigationExpanded by remember { mutableStateOf(true) }
@@ -155,6 +160,7 @@ fun DolbyApp(
     LaunchedEffect(pagerState.currentPage, state.profile) {
         when (tabs[pagerState.currentPage]) {
             DolbyTab.Home -> dolbyViewModel.refresh()
+            DolbyTab.Volume -> volumeViewModel.refresh()
             DolbyTab.Advanced, DolbyTab.Equalizer -> Unit
         }
     }
@@ -219,6 +225,14 @@ fun DolbyApp(
                                 profileName = state.profileName,
                                 enabled = state.enabled,
                                 scrollState = equalizerScroll,
+                            )
+                        DolbyTab.Volume ->
+                            VolumeScreen(
+                                state = volumeState,
+                                scrollState = volumeScroll,
+                                onSetVolume = volumeViewModel::setStreamVolume,
+                                onToggleMute = volumeViewModel::toggleMute,
+                                onSetRingerMode = volumeViewModel::setRingerMode,
                             )
                         DolbyTab.Advanced ->
                             AdvancedScreen(
@@ -306,6 +320,17 @@ private fun FloatingNavBar(
                 onClick = {
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     onSelect(DolbyTab.Equalizer)
+                },
+            )
+            NavToolbarItem(
+                tab = DolbyTab.Volume,
+                labelRes = R.string.dolby_volume,
+                iconRes = R.drawable.ic_volume,
+                filledIconRes = R.drawable.ic_volume_filled,
+                selected = selected == DolbyTab.Volume,
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onSelect(DolbyTab.Volume)
                 },
             )
             NavToolbarItem(
@@ -508,6 +533,14 @@ private fun WideNavRail(
             iconRes = R.drawable.ic_equalizer,
             filledIconRes = R.drawable.ic_equalizer_filled,
             selected = selected == DolbyTab.Equalizer,
+            onSelect = onSelect,
+        )
+        WideNavItem(
+            tab = DolbyTab.Volume,
+            labelRes = R.string.dolby_volume,
+            iconRes = R.drawable.ic_volume,
+            filledIconRes = R.drawable.ic_volume_filled,
+            selected = selected == DolbyTab.Volume,
             onSelect = onSelect,
         )
         WideNavItem(
