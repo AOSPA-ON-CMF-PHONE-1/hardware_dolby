@@ -117,6 +117,9 @@
     <string name="dolby_equalizer">Equalizer</string>
     <string name="dolby_volume">Volume</string>
     <string name="dolby_volume_section_ringer">Ringer mode</string>
+    <string name="dolby_volume_title">Volume Control</string>
+    <string name="dolby_volume_section_main">Main volumes</string>
+    <string name="dolby_volume_section_calls">Call &amp; Bluetooth volumes</string>
     <string name="dolby_volume_section_primary">Volume levels</string>
     <string name="dolby_volume_section_system">System volumes</string>
     <string name="dolby_volume_streams_count">%1$d streams</string>
@@ -290,5 +293,6 @@
     <string name="dolby_autoeq_loading">Loading AutoEQ profiles…</string>
     <string name="dolby_autoeq_no_results">No matching headphone profiles</string>
     <string name="dolby_autoeq_results_count">%1$d profiles</string>
+    <string name="dolby_more">More</string>
 
 </resources>

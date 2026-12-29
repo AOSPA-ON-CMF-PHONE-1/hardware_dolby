@@ -13,6 +13,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.SideEffect
 import androidx.core.view.WindowCompat
+import co.aospa.dolby.eq314.Eq314ViewModel
 import co.aospa.dolby.geq.ui.EqualizerViewModel
 
 /**
@@ -27,7 +28,10 @@ abstract class DolbyBaseActivity : ComponentActivity() {
 
     private val dolbyViewModel: DolbyViewModel by viewModels { DolbyViewModel.Factory }
     private val equalizerViewModel: EqualizerViewModel by viewModels { EqualizerViewModel.Factory }
+    private val eq314ViewModel: Eq314ViewModel by viewModels { Eq314ViewModel.Factory }
     private val volumeViewModel: VolumeViewModel by viewModels { VolumeViewModel.Factory }
+    private val customizationViewModel: CustomizationViewModel by viewModels { CustomizationViewModel.Factory }
+    private val aboutViewModel: AboutViewModel by viewModels { AboutViewModel.Factory }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,7 +51,10 @@ abstract class DolbyBaseActivity : ComponentActivity() {
                 DolbyApp(
                     dolbyViewModel = dolbyViewModel,
                     equalizerViewModel = equalizerViewModel,
+                    eq314ViewModel = eq314ViewModel,
                     volumeViewModel = volumeViewModel,
+                    customizationViewModel = customizationViewModel,
+                    aboutViewModel = aboutViewModel,
                     initialTab = initialTab,
                 )
             }

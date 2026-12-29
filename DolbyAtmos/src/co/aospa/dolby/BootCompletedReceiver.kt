@@ -11,6 +11,7 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.preference.PreferenceManager
+import co.aospa.dolby.eq314.Eq314AudioEngine
 import co.aospa.dolby.service.AppProfileMonitorService
 
 private const val TAG = "DolbyAtmos-Boot"
@@ -32,6 +33,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 {
                     try {
                         DolbyController.getInstance(context.applicationContext).onBootCompleted()
+                        Eq314AudioEngine.getInstance(context.applicationContext).reapplyOnBoot()
                         val prefs =
                             PreferenceManager.getDefaultSharedPreferences(context.applicationContext)
                         if (
