@@ -35,25 +35,30 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.AlertDialog
@@ -66,16 +71,21 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,9 +93,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -97,6 +108,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -110,8 +122,13 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Material 3 Expressive Equalizer314 Studio screen (Parametric PEQ + 10/15/31-band Graphic EQ +
- * Interactive Frequency Curve + Presets + EqualizerAPO Import/Export).
+ * Full Equalizer 314 Studio screen:
+ * - High-resolution 64-band Pre-EQ + 31-band Post-EQ DynamicsProcessing engine
+ * - Real-time Visualizer FFT spectrum analyzer behind the interactive biquad frequency curve
+ * - Individual selected filter curve preview + tap-to-type exact numeric Hz / dB / Q entry
+ * - Instant A/B slot compare + Per-Output Auto-Profile switching + Session 0 Auto-Reclaim
+ * - Integrated AutoEQ headphone library + Measurement-to-Target Custom Parametric EQ Generator
+ * - EqualizerAPO, Wavelet GraphicEQ, and Poweramp EQ JSON import/export
  */
 @Composable
 fun Eq314StudioContent(
@@ -120,14 +137,23 @@ fun Eq314StudioContent(
     bottomPadding: Dp = 112.dp,
 ) {
     val state by viewModel.state.collectAsState()
+    val telemetry by viewModel.telemetry.collectAsState()
     val context = LocalContext.current
     val view = LocalView.current
+
+    DisposableEffect(state.visualizerEnabled) {
+        viewModel.setVisualizerVisible(state.visualizerEnabled)
+        onDispose { viewModel.setVisualizerVisible(false) }
+    }
 
     var selectedFilterId by remember(state.parametricFilters) {
         mutableIntStateOf(state.parametricFilters.firstOrNull()?.id ?: 1)
     }
     var showSaveDialog by remember { mutableStateOf(false) }
     var showImportApoDialog by remember { mutableStateOf(false) }
+    var showAutoEqDialog by remember { mutableStateOf(false) }
+    var showCustomGeneratorDialog by remember { mutableStateOf(false) }
+    var numericEditFilter by remember { mutableStateOf<ParametricFilter?>(null) }
 
     val exportApoLauncher =
         rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
@@ -136,7 +162,21 @@ fun Eq314StudioContent(
                     context.contentResolver.openOutputStream(uri)?.use { out ->
                         out.write(viewModel.exportApoText().toByteArray(Charsets.UTF_8))
                     }
-                    Toast.makeText(context, "Exported EqualizerAPO file", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Exported EqualizerAPO preset", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(context, "Export failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+    val exportWaveletLauncher =
+        rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            if (uri != null) {
+                runCatching {
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(viewModel.exportWaveletText().toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(context, "Exported Wavelet GraphicEQ file", Toast.LENGTH_SHORT).show()
                 }.onFailure {
                     Toast.makeText(context, "Export failed: ${it.message}", Toast.LENGTH_SHORT).show()
                 }
@@ -150,10 +190,10 @@ fun Eq314StudioContent(
                     val content =
                         context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
                             ?: ""
-                    if (viewModel.importApoText(content, "APO Import")) {
-                        Toast.makeText(context, "Imported EqualizerAPO preset", Toast.LENGTH_SHORT).show()
+                    if (viewModel.importApoText(content, "Imported Preset")) {
+                        Toast.makeText(context, "Imported preset (APO / Wavelet / Poweramp)", Toast.LENGTH_SHORT).show()
                     } else {
-                        Toast.makeText(context, "No valid EqualizerAPO directives found", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(context, "No valid EQ directives found", Toast.LENGTH_SHORT).show()
                     }
                 }.onFailure {
                     Toast.makeText(context, "Import failed: ${it.message}", Toast.LENGTH_SHORT).show()
@@ -169,7 +209,7 @@ fun Eq314StudioContent(
                 .widthIn(max = 640.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Master Hero Card
+        // Master Studio Hero Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(28.dp),
@@ -220,7 +260,7 @@ fun Eq314StudioContent(
                             text = "${state.engineStatus} · ${state.activePresetName}",
                             style = MaterialTheme.typography.bodySmall,
                             color =
-                                if (state.enabled) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                if (state.enabled) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
                                 else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -235,23 +275,105 @@ fun Eq314StudioContent(
                     )
                 }
 
-                // Quick action chips: Save, Auto-Preamp, Import APO, Export APO, Reset
+                // Live Route + A/B Compare + LUFS Telemetry Strip
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                    ) {
+                        Text(
+                            text = "Out: ${state.currentOutputRoute.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        )
+                    }
+                    if (telemetry.visualizerActive) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                        ) {
+                            Text(
+                                text =
+                                    String.format(
+                                        Locale.US,
+                                        "%.1f LUFS · Pk %.1f dB",
+                                        telemetry.approxLufs,
+                                        telemetry.inputPeakDb,
+                                    ),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            )
+                        }
+                    }
+                    FilterChip(
+                        selected = state.activeSlot == Eq314Slot.A,
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            viewModel.switchSlot(Eq314Slot.A)
+                        },
+                        label = { Text("Slot A", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    FilterChip(
+                        selected = state.activeSlot == Eq314Slot.B,
+                        onClick = {
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            viewModel.switchSlot(Eq314Slot.B)
+                        },
+                        label = { Text("Slot B", style = MaterialTheme.typography.labelSmall) },
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.copyActiveToOtherSlot()
+                            val dest = if (state.activeSlot == Eq314Slot.A) "B" else "A"
+                            Toast.makeText(context, "Copied Slot ${state.activeSlot.label} to Slot $dest", Toast.LENGTH_SHORT).show()
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.CompareArrows, null, Modifier.size(15.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy A↔B", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                // Studio Quick Actions
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    FilledTonalButton(
+                        onClick = { showAutoEqDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Headphones, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("AutoEQ", style = MaterialTheme.typography.labelMedium)
+                    }
+                    FilledTonalButton(
+                        onClick = { showCustomGeneratorDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Tune, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Generate EQ", style = MaterialTheme.typography.labelMedium)
+                    }
                     FilledTonalButton(
                         onClick = { showSaveDialog = true },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Rounded.Save, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Save Preset", style = MaterialTheme.typography.labelMedium)
+                        Text("Save", style = MaterialTheme.typography.labelMedium)
                     }
                     FilledTonalButton(
                         onClick = {
                             viewModel.autoPreamp()
-                            Toast.makeText(context, "Preamp matched to peak gain", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Preamp matched to peak boost", Toast.LENGTH_SHORT).show()
                         },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
@@ -260,15 +382,15 @@ fun Eq314StudioContent(
                         Text("Auto-Preamp", style = MaterialTheme.typography.labelMedium)
                     }
                     FilledTonalButton(
-                        onClick = { importApoLauncher.launch(arrayOf("text/*", "*/*")) },
+                        onClick = { importApoLauncher.launch(arrayOf("text/*", "application/json", "*/*")) },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Rounded.Upload, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Import APO", style = MaterialTheme.typography.labelMedium)
+                        Text("Import", style = MaterialTheme.typography.labelMedium)
                     }
                     FilledTonalButton(
-                        onClick = { exportApoLauncher.launch("dolby_eq314_preset.txt") },
+                        onClick = { exportApoLauncher.launch("dolby_eq314_apo.txt") },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
@@ -276,12 +398,20 @@ fun Eq314StudioContent(
                         Text("Export APO", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
+                        onClick = { exportWaveletLauncher.launch("dolby_eq314_wavelet.txt") },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Rounded.Download, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Wavelet", style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
                         onClick = { showImportApoDialog = true },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     ) {
                         Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Paste APO", style = MaterialTheme.typography.labelMedium)
+                        Text("Paste", style = MaterialTheme.typography.labelMedium)
                     }
                     OutlinedButton(
                         onClick = { viewModel.resetEqGains() },
@@ -295,7 +425,7 @@ fun Eq314StudioContent(
             }
         }
 
-        // EQ Architecture Mode Switcher: Parametric | Graphic | Hybrid
+        // EQ Architecture Mode Switcher: Parametric | Graphic 31 | Hybrid (Pre+Post)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
@@ -325,21 +455,27 @@ fun Eq314StudioContent(
             }
         }
 
-        // Interactive Frequency Response Curve Canvas
+        // Interactive Frequency Response + Live FFT Spectrum Analyzer
         SectionLabel(
-            title = "Frequency Response",
-            meta = String.format(Locale.US, "Preamp %+.1f dB", state.preampDb),
+            title = "Frequency Response & Spectrum",
+            meta =
+                String.format(
+                    Locale.US,
+                    "%d-Band · Preamp %+.1f dB",
+                    state.activeBandResolution,
+                    state.preampDb,
+                ),
         )
         SettingsGroup {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Eq314FrequencyCurveCanvas(
                     state = state,
+                    telemetry = telemetry,
                     selectedFilterId = selectedFilterId,
                     onSelectFilter = { selectedFilterId = it },
                     onDragFilter = { filter -> viewModel.updateParametricFilter(filter) },
-                    modifier = Modifier.fillMaxWidth().height(210.dp),
+                    modifier = Modifier.fillMaxWidth().height(220.dp),
                 )
-                // Preamp Slider
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -402,7 +538,7 @@ fun Eq314StudioContent(
         if (state.mode == Eq314Mode.PARAMETRIC || state.mode == Eq314Mode.HYBRID) {
             SectionLabel(
                 title = "Parametric Filters",
-                meta = "${state.parametricFilters.size} bands · Drag curve nodes or tune below",
+                meta = "${state.parametricFilters.size} bands · Drag curve or tap values",
             )
             SettingsGroup {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -449,11 +585,21 @@ fun Eq314StudioContent(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text(
-                                text = "Filter Enabled (${activeFilter.type.displayName})",
-                                style = MaterialTheme.typography.titleSmall,
-                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "${activeFilter.type.displayName} (${activeFilter.type.shortLabel})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = "Tap Precision to enter exact Hz, dB & Q",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { numericEditFilter = activeFilter }) {
+                                    Text("Precision")
+                                }
                                 if (state.parametricFilters.size > 1) {
                                     IconButton(
                                         onClick = {
@@ -495,13 +641,13 @@ fun Eq314StudioContent(
                             }
                         }
 
-                        // Frequency slider (log scale 20Hz..20kHz)
                         ParamSliderRow(
                             label = "Frequency",
                             valueText = formatHz(activeFilter.frequencyHz),
                             value = BiquadMath.freqToNorm(activeFilter.frequencyHz),
                             range = 0f..1f,
                             enabled = activeFilter.enabled,
+                            onValueClick = { numericEditFilter = activeFilter },
                             onChange = { norm ->
                                 val hz = BiquadMath.normToFreq(norm)
                                 val rounded = if (hz < 100f) hz.roundToInt().toFloat() else (hz / 5f).roundToInt() * 5f
@@ -509,26 +655,26 @@ fun Eq314StudioContent(
                             },
                         )
 
-                        // Gain slider (-20..+20 dB)
                         ParamSliderRow(
                             label = "Gain",
                             valueText = String.format(Locale.US, "%+.1f dB", activeFilter.gainDb),
                             value = activeFilter.gainDb,
                             range = -20f..20f,
                             enabled = activeFilter.enabled,
+                            onValueClick = { numericEditFilter = activeFilter },
                             onChange = { g ->
                                 val rounded = (g * 2f).roundToInt() / 2f
                                 viewModel.updateParametricFilter(activeFilter.copy(gainDb = rounded))
                             },
                         )
 
-                        // Q factor slider (0.1..12.0)
                         ParamSliderRow(
                             label = "Q Factor (Bandwidth)",
                             valueText = String.format(Locale.US, "Q %.2f", activeFilter.q),
                             value = activeFilter.q,
-                            range = 0.2f..10.0f,
+                            range = 0.2f..12.0f,
                             enabled = activeFilter.enabled,
+                            onValueClick = { numericEditFilter = activeFilter },
                             onChange = { q ->
                                 val rounded = (q * 20f).roundToInt() / 20f
                                 viewModel.updateParametricFilter(activeFilter.copy(q = rounded))
@@ -543,7 +689,9 @@ fun Eq314StudioContent(
         if (state.mode == Eq314Mode.GRAPHIC || state.mode == Eq314Mode.HYBRID) {
             SectionLabel(
                 title = "ISO Graphic Equalizer",
-                meta = state.graphicResolution.label,
+                meta =
+                    if (state.postEqActive) "${state.graphicResolution.label} · Post-EQ Stage"
+                    else state.graphicResolution.label,
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -594,6 +742,85 @@ fun Eq314StudioContent(
             }
         }
 
+        // Studio Engine Preferences (Visualizer, Auto-Reclaim, Per-Output Auto-Switch)
+        SectionLabel(title = "DSP Engine & Routing", meta = state.currentOutputRoute.label)
+        SettingsGroup {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Live Spectrum & GR Metering", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Real-time FFT spectrum, LUFS, and MBC/Limiter gain reduction",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.visualizerEnabled,
+                        onCheckedChange = { viewModel.setVisualizerEnabled(it) },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Auto-Reclaim Session 0", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Automatically recover DSP control if another EQ app interrupts session 0",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.autoReclaimSession0,
+                        onCheckedChange = { viewModel.setAutoReclaimSession0(it) },
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Per-Output Auto-Switch", style = MaterialTheme.typography.titleSmall)
+                        val bound = state.outputPresets[state.currentOutputRoute.key] ?: "Not bound"
+                        Text(
+                            "Switch presets automatically for Speaker, Wired, Bluetooth & USB (${state.currentOutputRoute.label}: $bound)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = state.perOutputAutoSwitch,
+                        onCheckedChange = { viewModel.setPerOutputAutoSwitch(it) },
+                    )
+                }
+                if (state.perOutputAutoSwitch) {
+                    FilledTonalButton(
+                        onClick = {
+                            viewModel.bindCurrentOutputToActivePreset()
+                            Toast.makeText(
+                                context,
+                                "Bound ${state.currentOutputRoute.label} → ${state.activePresetName}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Link ${state.currentOutputRoute.label} to '${state.activePresetName}'")
+                    }
+                }
+            }
+        }
+
         Spacer(Modifier.height(bottomPadding).navigationBarsPadding())
     }
 
@@ -632,7 +859,7 @@ fun Eq314StudioContent(
         var presetName by remember { mutableStateOf("APO Custom") }
         AlertDialog(
             onDismissRequest = { showImportApoDialog = false },
-            title = { Text("Import EqualizerAPO Text") },
+            title = { Text("Import APO / Wavelet / Poweramp") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -645,7 +872,7 @@ fun Eq314StudioContent(
                     OutlinedTextField(
                         value = apoText,
                         onValueChange = { apoText = it },
-                        label = { Text("Paste Preamp / Filter / GraphicEQ lines") },
+                        label = { Text("Paste EqualizerAPO, Wavelet GraphicEQ, or Poweramp JSON") },
                         minLines = 5,
                         maxLines = 9,
                         modifier = Modifier.fillMaxWidth(),
@@ -656,25 +883,25 @@ fun Eq314StudioContent(
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 apoText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
                             }
-                        ) { Text("Paste Clipboard") }
+                        ) { Text("Paste") }
                         TextButton(
                             onClick = {
                                 val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 cm.setPrimaryClip(ClipData.newPlainText("EqualizerAPO", viewModel.exportApoText()))
-                                Toast.makeText(context, "Copied current APO config", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Copied EqualizerAPO config", Toast.LENGTH_SHORT).show()
                             }
-                        ) { Text("Copy Current") }
+                        ) { Text("Copy APO") }
                     }
                 }
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        if (viewModel.importApoText(apoText, presetName.ifBlank { "APO Import" })) {
-                            Toast.makeText(context, "Applied EqualizerAPO preset", Toast.LENGTH_SHORT).show()
+                        if (viewModel.importApoText(apoText, presetName.ifBlank { "Imported Preset" })) {
+                            Toast.makeText(context, "Applied imported preset", Toast.LENGTH_SHORT).show()
                             showImportApoDialog = false
                         } else {
-                            Toast.makeText(context, "Could not parse APO directives", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Could not parse preset directives", Toast.LENGTH_SHORT).show()
                         }
                     }
                 ) { Text("Import") }
@@ -684,13 +911,40 @@ fun Eq314StudioContent(
             },
         )
     }
+
+    if (showAutoEqDialog) {
+        Eq314AutoEqDialog(
+            viewModel = viewModel,
+            onDismiss = { showAutoEqDialog = false },
+        )
+    }
+
+    if (showCustomGeneratorDialog) {
+        Eq314CustomGeneratorDialog(
+            viewModel = viewModel,
+            onDismiss = { showCustomGeneratorDialog = false },
+        )
+    }
+
+    numericEditFilter?.let { filter ->
+        NumericFilterDialog(
+            filter = filter,
+            onDismiss = { numericEditFilter = null },
+            onSave = { updated ->
+                viewModel.updateParametricFilter(updated)
+                numericEditFilter = null
+            },
+        )
+    }
 }
 
 /**
- * Material 3 Expressive Dynamics & FX Studio screen:
- * - 4-Band Multiband Compressor (MBC) with live Transfer Curve Canvas
- * - Brickwall Limiter with live Ceiling Curve Canvas
- * - Loudness Enhancer, Bass Boost, Virtualizer, Stereo L/R Balance & Trim, Environmental Reverb
+ * Full DAW-Grade Dynamics & FX Studio screen:
+ * - 4-Band Multiband Compressor (MBC) with live Visualizer input dot, GR meter, interactive
+ *   threshold/ratio drag, and full crossover / pre-gain / expander / gate / attack / release sliders
+ * - Brickwall Peak Limiter with live scrolling input/output waveform scope, draggable ceiling,
+ *   live GR readout, and independent attack / release / ratio / post-gain controls
+ * - Loudness Enhancer, Sub-Bass Enhancer, Spatial Virtualizer, Stereo L/R Balance & Trim, Reverb
  */
 @Composable
 fun Eq314DynamicsContent(
@@ -699,8 +953,16 @@ fun Eq314DynamicsContent(
     bottomPadding: Dp = 112.dp,
 ) {
     val state by viewModel.state.collectAsState()
+    val telemetry by viewModel.telemetry.collectAsState()
     var selectedMbcIndex by remember { mutableIntStateOf(0) }
     val activeBand = state.mbcBands.getOrElse(selectedMbcIndex) { state.mbcBands.first() }
+    val activeBandInDb = telemetry.mbcBandInputDb.getOrElse(selectedMbcIndex) { -60f }
+    val activeBandGrDb = telemetry.mbcBandGrDb.getOrElse(selectedMbcIndex) { 0f }
+
+    DisposableEffect(state.visualizerEnabled) {
+        viewModel.setVisualizerVisible(state.visualizerEnabled)
+        onDispose { viewModel.setVisualizerVisible(false) }
+    }
 
     Column(
         modifier =
@@ -713,7 +975,11 @@ fun Eq314DynamicsContent(
         // Multiband Compressor (4-Band MBC)
         SectionLabel(
             title = "Multiband Compressor (MBC)",
-            meta = if (state.mbcEnabled && state.enabled) "4 Bands Active" else "Bypassed",
+            meta =
+                if (state.mbcEnabled && state.enabled) {
+                    if (telemetry.visualizerActive) String.format(Locale.US, "GR -%.1f dB", activeBandGrDb)
+                    else "4 Bands Active"
+                } else "Bypassed",
         )
         SettingsGroup {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -725,7 +991,7 @@ fun Eq314DynamicsContent(
                     Column(Modifier.weight(1f)) {
                         Text("Enable 4-Band Compressor", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Independent dynamics per frequency band",
+                            "Drag curve to tune Threshold & Ratio · Independent crossover bands",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -761,11 +1027,21 @@ fun Eq314DynamicsContent(
                     }
                 }
 
-                // Live Transfer Curve Canvas
+                // Live Interactive Transfer Curve Canvas
                 CompressorTransferCurveCanvas(
                     band = activeBand,
                     active = state.enabled && state.mbcEnabled && activeBand.enabled,
-                    modifier = Modifier.fillMaxWidth().height(175.dp),
+                    liveInputDb = if (telemetry.visualizerActive) activeBandInDb else null,
+                    liveGrDb = activeBandGrDb,
+                    onDragThresholdRatio = { newThresh, newRatio ->
+                        viewModel.updateMbcBand(
+                            activeBand.copy(
+                                thresholdDb = newThresh.roundToInt().toFloat().coerceIn(-50f, 0f),
+                                ratio = ((newRatio * 10f).roundToInt() / 10f).coerceIn(1f, 12f),
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().height(190.dp),
                 )
 
                 Row(
@@ -777,6 +1053,27 @@ fun Eq314DynamicsContent(
                     Switch(
                         checked = activeBand.enabled,
                         onCheckedChange = { viewModel.updateMbcBand(activeBand.copy(enabled = it)) },
+                    )
+                }
+
+                // Crossover Cutoff Frequency (for bands 0..2; band 3 extends to 20 kHz)
+                if (selectedMbcIndex < state.mbcBands.lastIndex) {
+                    val minCut =
+                        if (selectedMbcIndex == 0) 60f
+                        else (state.mbcBands[selectedMbcIndex - 1].cutoffHz + 40f).coerceAtMost(12000f)
+                    val maxCut =
+                        if (selectedMbcIndex == state.mbcBands.lastIndex - 1) 14000f
+                        else (state.mbcBands[selectedMbcIndex + 1].cutoffHz - 40f).coerceAtLeast(minCut + 40f)
+                    ParamSliderRow(
+                        label = "Crossover Upper Cutoff",
+                        valueText = formatHz(activeBand.cutoffHz),
+                        value = activeBand.cutoffHz.coerceIn(minCut, maxCut),
+                        range = minCut..maxCut,
+                        enabled = activeBand.enabled,
+                        onChange = { hz ->
+                            val rounded = if (hz < 300f) (hz / 5f).roundToInt() * 5f else (hz / 25f).roundToInt() * 25f
+                            viewModel.updateMbcBand(activeBand.copy(cutoffHz = rounded.coerceIn(minCut, maxCut)))
+                        },
                     )
                 }
 
@@ -829,6 +1126,22 @@ fun Eq314DynamicsContent(
                     onChange = { viewModel.updateMbcBand(activeBand.copy(noiseGateThresholdDb = it.roundToInt().toFloat())) },
                 )
                 ParamSliderRow(
+                    label = "Expander Ratio",
+                    valueText = String.format(Locale.US, "%.1f:1", activeBand.expanderRatio),
+                    value = activeBand.expanderRatio,
+                    range = 1f..8f,
+                    enabled = activeBand.enabled,
+                    onChange = { viewModel.updateMbcBand(activeBand.copy(expanderRatio = (it * 10f).roundToInt() / 10f)) },
+                )
+                ParamSliderRow(
+                    label = "Band Pre-Gain",
+                    valueText = String.format(Locale.US, "%+.1f dB", activeBand.preGainDb),
+                    value = activeBand.preGainDb,
+                    range = -12f..12f,
+                    enabled = activeBand.enabled,
+                    onChange = { viewModel.updateMbcBand(activeBand.copy(preGainDb = (it * 2f).roundToInt() / 2f)) },
+                )
+                ParamSliderRow(
                     label = "Band Post-Gain",
                     valueText = String.format(Locale.US, "%+.1f dB", activeBand.postGainDb),
                     value = activeBand.postGainDb,
@@ -839,10 +1152,17 @@ fun Eq314DynamicsContent(
             }
         }
 
-        // Brickwall Limiter
+        // Brickwall Peak Limiter with Live Waveform Scope
         SectionLabel(
             title = "Master Limiter",
-            meta = if (state.limiter.enabled && state.enabled) String.format(Locale.US, "%.1f dB ceiling", state.limiter.thresholdDb) else "Off",
+            meta =
+                if (state.limiter.enabled && state.enabled) {
+                    if (telemetry.visualizerActive) {
+                        String.format(Locale.US, "%.1f dB · GR -%.1f dB", state.limiter.thresholdDb, telemetry.limiterGrDb)
+                    } else {
+                        String.format(Locale.US, "%.1f dB ceiling", state.limiter.thresholdDb)
+                    }
+                } else "Off",
         )
         SettingsGroup {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -854,7 +1174,7 @@ fun Eq314DynamicsContent(
                     Column(Modifier.weight(1f)) {
                         Text("Brickwall Peak Limiter", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Prevents clipping when boosting bass or loudness",
+                            "Drag ceiling line directly on scope · Prevents digital clipping",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -868,10 +1188,16 @@ fun Eq314DynamicsContent(
                     )
                 }
 
-                LimiterCeilingCanvas(
+                LimiterScopeCanvas(
                     limiter = state.limiter,
+                    telemetry = telemetry,
                     active = state.enabled && state.limiter.enabled,
-                    modifier = Modifier.fillMaxWidth().height(145.dp),
+                    onDragCeiling = { ceilingDb ->
+                        viewModel.updateLimiter(
+                            state.limiter.copy(thresholdDb = ((ceilingDb * 2f).roundToInt() / 2f).coerceIn(-24f, 0f))
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth().height(165.dp),
                 )
 
                 ParamSliderRow(
@@ -893,8 +1219,16 @@ fun Eq314DynamicsContent(
                     onChange = { viewModel.updateLimiter(state.limiter.copy(ratio = it.roundToInt().toFloat())) },
                 )
                 ParamSliderRow(
-                    label = "Attack / Release",
-                    valueText = String.format(Locale.US, "%.1f ms / %.0f ms", state.limiter.attackMs, state.limiter.releaseMs),
+                    label = "Attack Time",
+                    valueText = String.format(Locale.US, "%.1f ms", state.limiter.attackMs),
+                    value = state.limiter.attackMs,
+                    range = 0.5f..30f,
+                    enabled = state.limiter.enabled,
+                    onChange = { viewModel.updateLimiter(state.limiter.copy(attackMs = (it * 2f).roundToInt() / 2f)) },
+                )
+                ParamSliderRow(
+                    label = "Release Time",
+                    valueText = String.format(Locale.US, "%.0f ms", state.limiter.releaseMs),
                     value = state.limiter.releaseMs,
                     range = 10f..300f,
                     enabled = state.limiter.enabled,
@@ -1048,12 +1382,280 @@ fun Eq314DynamicsContent(
 }
 
 @Composable
+private fun Eq314AutoEqDialog(
+    viewModel: Eq314ViewModel,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    val results by viewModel.autoEqResults.collectAsState()
+    val loading by viewModel.autoEqLoading.collectAsState()
+    var query by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        viewModel.initAutoEq("")
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Headphones, contentDescription = null) },
+        title = { Text("AutoEQ Headphone Library") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = {
+                        query = it
+                        viewModel.searchAutoEq(it)
+                    },
+                    placeholder = { Text("Search headphones or IEMs...") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (loading) {
+                    Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                        LoadingIndicator(Modifier.size(32.dp))
+                    }
+                } else if (results.isEmpty()) {
+                    Text(
+                        text = "No AutoEQ profiles found. Check internet connection or broaden your search.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        items(results, key = { it.id }) { entry ->
+                            Column(
+                                modifier =
+                                    Modifier.fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            viewModel.applyAutoEqEntry(entry) { ok, msg ->
+                                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                                if (ok) onDismiss()
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                            ) {
+                                Text(
+                                    text = entry.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${entry.source} · ${entry.measurementRig}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+    )
+}
+
+@Composable
+private fun Eq314CustomGeneratorDialog(
+    viewModel: Eq314ViewModel,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var presetName by remember { mutableStateOf("Custom AutoEQ") }
+    var target by remember { mutableStateOf(TargetCurveKind.HARMAN_IE_2019) }
+    var measurementText by remember { mutableStateOf("") }
+    var bandCount by remember { mutableIntStateOf(8) }
+    var bassPref by remember { mutableFloatStateOf(0f) }
+    var treblePref by remember { mutableFloatStateOf(0f) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Tune, contentDescription = null) },
+        title = { Text("Generate Custom Parametric EQ") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "Paste a Squig.link / AutoEq / REW frequency response curve (Hz dB) and pick a reference target to synthesize optimal biquad filters.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = presetName,
+                    onValueChange = { presetName = it },
+                    label = { Text("Generated Preset Name") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Target Curve", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    TargetCurveKind.entries.forEach { t ->
+                        FilterChip(
+                            selected = target == t,
+                            onClick = { target = t },
+                            label = { Text(t.label, style = MaterialTheme.typography.labelSmall) },
+                        )
+                    }
+                }
+                ParamSliderRow(
+                    label = "Filter Count",
+                    valueText = "$bandCount bands",
+                    value = bandCount.toFloat(),
+                    range = 4f..12f,
+                    enabled = true,
+                    onChange = { bandCount = it.roundToInt().coerceIn(4, 12) },
+                )
+                ParamSliderRow(
+                    label = "Bass Tilt Preference",
+                    valueText = String.format(Locale.US, "%+.1f dB", bassPref),
+                    value = bassPref,
+                    range = -6f..6f,
+                    enabled = true,
+                    onChange = { bassPref = (it * 2f).roundToInt() / 2f },
+                )
+                ParamSliderRow(
+                    label = "Treble Tilt Preference",
+                    valueText = String.format(Locale.US, "%+.1f dB", treblePref),
+                    value = treblePref,
+                    range = -6f..6f,
+                    enabled = true,
+                    onChange = { treblePref = (it * 2f).roundToInt() / 2f },
+                )
+                OutlinedTextField(
+                    value = measurementText,
+                    onValueChange = { measurementText = it },
+                    label = { Text("Measurement FR (Hz dB lines)") },
+                    minLines = 4,
+                    maxLines = 7,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            measurementText = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: ""
+                        }
+                    ) { Text("Paste Curve") }
+                    TextButton(
+                        onClick = { measurementText = Eq314CustomGenerator.SAMPLE_MEASUREMENT_TEXT }
+                    ) { Text("Load Example") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val ok =
+                        viewModel.generateAndApplyCustomEq(
+                            rawMeasurement = measurementText,
+                            target = target,
+                            presetName = presetName,
+                            bandCount = bandCount,
+                            maxGainDb = 9.0f,
+                            bassPrefDb = bassPref,
+                            treblePrefDb = treblePref,
+                        )
+                    if (ok) {
+                        Toast.makeText(context, "Generated $bandCount-band EQ for ${target.label}", Toast.LENGTH_SHORT).show()
+                        onDismiss()
+                    } else {
+                        Toast.makeText(context, "Need at least 3 valid 'Hz dB' points", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            ) { Text("Generate") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
+private fun NumericFilterDialog(
+    filter: ParametricFilter,
+    onDismiss: () -> Unit,
+    onSave: (ParametricFilter) -> Unit,
+) {
+    var hzText by remember(filter) { mutableStateOf(String.format(Locale.US, "%.1f", filter.frequencyHz)) }
+    var gainText by remember(filter) { mutableStateOf(String.format(Locale.US, "%.2f", filter.gainDb)) }
+    var qText by remember(filter) { mutableStateOf(String.format(Locale.US, "%.2f", filter.q)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Precision Filter Entry") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = hzText,
+                    onValueChange = { hzText = it },
+                    label = { Text("Frequency (20 – 20000 Hz)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = gainText,
+                    onValueChange = { gainText = it },
+                    label = { Text("Gain (-20.0 – +20.0 dB)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = qText,
+                    onValueChange = { qText = it },
+                    label = { Text("Q Factor (0.10 – 18.00)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val hz = hzText.toFloatOrNull()?.coerceIn(20f, 20000f) ?: filter.frequencyHz
+                    val gain = gainText.toFloatOrNull()?.coerceIn(-20f, 20f) ?: filter.gainDb
+                    val q = qText.toFloatOrNull()?.coerceIn(0.1f, 18f) ?: filter.q
+                    onSave(filter.copy(frequencyHz = hz, gainDb = gain, q = q))
+                }
+            ) { Text("Apply") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
+@Composable
 private fun ParamSliderRow(
     label: String,
     valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     enabled: Boolean,
+    onValueClick: (() -> Unit)? = null,
     onChange: (Float) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1069,7 +1671,13 @@ private fun ParamSliderRow(
                     if (enabled) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            ValuePill(valueText)
+            Box(
+                modifier =
+                    if (onValueClick != null) Modifier.clip(RoundedCornerShape(50)).clickable { onValueClick() }
+                    else Modifier
+            ) {
+                ValuePill(valueText)
+            }
         }
         ExpressiveSlider(
             value = value.coerceIn(range.start, range.endInclusive),
@@ -1083,12 +1691,14 @@ private fun ParamSliderRow(
 @Composable
 private fun Eq314FrequencyCurveCanvas(
     state: Eq314State,
+    telemetry: Eq314LiveTelemetry,
     selectedFilterId: Int,
     onSelectFilter: (Int) -> Unit,
     onDragFilter: (ParametricFilter) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
     val tertiary = MaterialTheme.colorScheme.tertiary
     val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     val zeroLineColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
@@ -1161,7 +1771,26 @@ private fun Eq314FrequencyCurveCanvas(
             val h = size.height
             val midY = h / 2f
 
-            // Vertical log-frequency grid lines (50, 100, 250, 500, 1k, 2k, 5k, 10k)
+            // Real-time Visualizer FFT Spectrum Bars behind grid
+            if (telemetry.visualizerActive && telemetry.spectrumBars.isNotEmpty()) {
+                val barCount = telemetry.spectrumBars.size
+                val slotW = w / barCount
+                val barW = (slotW * 0.68f).coerceAtLeast(2f)
+                val barColor = secondary.copy(alpha = 0.24f)
+                telemetry.spectrumBars.forEachIndexed { idx, amp ->
+                    val barH = (amp.coerceIn(0f, 1f) * h * 0.85f)
+                    if (barH > 1f) {
+                        drawRoundRect(
+                            color = barColor,
+                            topLeft = Offset(idx * slotW + (slotW - barW) / 2f, h - barH),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(3f, 3f),
+                        )
+                    }
+                }
+            }
+
+            // Vertical log-frequency grid lines
             val gridFreqs = listOf(50f, 100f, 250f, 500f, 1000f, 2000f, 5000f, 10000f)
             gridFreqs.forEach { gf ->
                 val x = BiquadMath.freqToNorm(gf) * w
@@ -1181,8 +1810,35 @@ private fun Eq314FrequencyCurveCanvas(
             }
             drawLine(zeroLineColor, Offset(0f, midY), Offset(w, midY), strokeWidth = 1.6f)
 
-            // Frequency response curve
-            val samples = 120
+            // Individual selected filter biquad curve preview
+            val selectedFilter =
+                if (state.mode != Eq314Mode.GRAPHIC) {
+                    state.parametricFilters.find { it.id == selectedFilterId && it.enabled }
+                } else null
+            if (selectedFilter != null) {
+                val singlePath = Path()
+                val samples = 96
+                for (i in 0..samples) {
+                    val t = i.toFloat() / samples
+                    val freq = BiquadMath.normToFreq(t)
+                    val db = BiquadMath.filterMagnitudeDb(selectedFilter, freq).coerceIn(-maxDb, maxDb)
+                    val x = t * w
+                    val y = ((maxDb - db) / (2f * maxDb)) * h
+                    if (i == 0) singlePath.moveTo(x, y) else singlePath.lineTo(x, y)
+                }
+                drawPath(
+                    path = singlePath,
+                    color = tertiary.copy(alpha = 0.65f),
+                    style =
+                        Stroke(
+                            width = 2.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
+                        ),
+                )
+            }
+
+            // Combined frequency response curve
+            val samples = 140
             val curvePath = Path()
             val fillPath = Path()
             for (i in 0..samples) {
@@ -1256,10 +1912,14 @@ private fun Eq314FrequencyCurveCanvas(
 private fun CompressorTransferCurveCanvas(
     band: MbcBandConfig,
     active: Boolean,
+    liveInputDb: Float?,
+    liveGrDb: Float,
+    onDragThresholdRatio: (Float, Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
+    val errorCol = MaterialTheme.colorScheme.error
     val grid = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     val bg = MaterialTheme.colorScheme.surfaceContainerLowest
 
@@ -1270,7 +1930,21 @@ private fun CompressorTransferCurveCanvas(
                 .background(bg)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
     ) {
-        Canvas(Modifier.fillMaxSize().padding(12.dp)) {
+        Canvas(
+            Modifier.fillMaxSize()
+                .padding(12.dp)
+                .pointerInput(band.index, band.enabled) {
+                    if (!band.enabled) return@pointerInput
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        val nx = (change.position.x / size.width.toFloat()).coerceIn(0f, 1f)
+                        val ny = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                        val newThresh = -50f + nx * 50f
+                        val newRatio = 1f + ny * 11f
+                        onDragThresholdRatio(newThresh, newRatio)
+                    }
+                }
+        ) {
             val w = size.width
             val h = size.height
             val minDb = -60f
@@ -1279,7 +1953,6 @@ private fun CompressorTransferCurveCanvas(
             fun xOf(db: Float) = ((db - minDb) / (maxDb - minDb)).coerceIn(0f, 1f) * w
             fun yOf(db: Float) = (1f - ((db - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)) * h
 
-            // Grid
             listOf(-45f, -30f, -15f).forEach { db ->
                 drawLine(grid, Offset(xOf(db), 0f), Offset(xOf(db), h), 1f)
                 drawLine(grid, Offset(0f, yOf(db)), Offset(w, yOf(db)), 1f)
@@ -1293,7 +1966,7 @@ private fun CompressorTransferCurveCanvas(
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
             )
 
-            // Threshold marker
+            // Threshold & noise gate markers
             val tx = xOf(band.thresholdDb)
             drawLine(tertiary.copy(alpha = 0.65f), Offset(tx, 0f), Offset(tx, h), strokeWidth = 1.6f)
 
@@ -1317,24 +1990,52 @@ private fun CompressorTransferCurveCanvas(
                 radius = 5.5.dp.toPx(),
                 center = Offset(tx, yOf(BiquadMath.compressorOutputDb(band, band.thresholdDb))),
             )
+
+            // Live Visualizer input dot & gain reduction drop-line
+            if (liveInputDb != null && liveInputDb > -59f) {
+                val liveOut = BiquadMath.compressorOutputDb(band, liveInputDb)
+                val lx = xOf(liveInputDb)
+                val lyUnity = yOf(liveInputDb)
+                val lyOut = yOf(liveOut)
+                if (liveGrDb > 0.2f && active) {
+                    drawLine(errorCol.copy(alpha = 0.8f), Offset(lx, lyUnity), Offset(lx, lyOut), strokeWidth = 2.5.dp.toPx())
+                }
+                drawCircle(primary.copy(alpha = 0.28f), radius = 11.dp.toPx(), center = Offset(lx, lyOut))
+                drawCircle(if (liveGrDb > 0.5f) errorCol else primary, radius = 5.dp.toPx(), center = Offset(lx, lyOut))
+            }
         }
-        Text(
-            text = "Input -> Output Transfer (-60 to 0 dBFS)",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-        )
+        Row(
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Transfer (-60..0 dBFS)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (liveInputDb != null) {
+                Text(
+                    text = String.format(Locale.US, "In %.0f · GR -%.1f dB", liveInputDb, liveGrDb),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (liveGrDb > 0.5f) errorCol else MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun LimiterCeilingCanvas(
+private fun LimiterScopeCanvas(
     limiter: LimiterConfig,
+    telemetry: Eq314LiveTelemetry,
     active: Boolean,
+    onDragCeiling: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val errorCol = MaterialTheme.colorScheme.error
     val primary = MaterialTheme.colorScheme.primary
+    val secondary = MaterialTheme.colorScheme.secondary
     val grid = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
     val bg = MaterialTheme.colorScheme.surfaceContainerLowest
 
@@ -1345,47 +2046,96 @@ private fun LimiterCeilingCanvas(
                 .background(bg)
                 .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f), RoundedCornerShape(18.dp))
     ) {
-        Canvas(Modifier.fillMaxSize().padding(12.dp)) {
+        Canvas(
+            Modifier.fillMaxSize()
+                .padding(12.dp)
+                .pointerInput(limiter.enabled) {
+                    if (!limiter.enabled) return@pointerInput
+                    detectDragGestures { change, _ ->
+                        change.consume()
+                        val ny = (change.position.y / size.height.toFloat()).coerceIn(0f, 1f)
+                        val newCeiling = -(ny * 24f)
+                        onDragCeiling(newCeiling)
+                    }
+                }
+        ) {
             val w = size.width
             val h = size.height
-            val minDb = -30f
+            val minDb = -36f
             val maxDb = 0f
 
-            fun xOf(db: Float) = ((db - minDb) / (maxDb - minDb)).coerceIn(0f, 1f) * w
             fun yOf(db: Float) = (1f - ((db - minDb) / (maxDb - minDb)).coerceIn(0f, 1f)) * h
 
-            drawLine(
-                grid,
-                Offset(0f, h),
-                Offset(w, 0f),
-                strokeWidth = 1.4f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f)),
-            )
-
-            // Ceiling line
-            val cy = yOf(limiter.thresholdDb)
-            drawLine(errorCol.copy(alpha = 0.65f), Offset(0f, cy), Offset(w, cy), strokeWidth = 1.8f)
-
-            val path = Path()
-            for (i in 0..60) {
-                val inDb = minDb + (maxDb - minDb) * (i.toFloat() / 60f)
-                val outDb = BiquadMath.limiterOutputDb(limiter, inDb)
-                val px = xOf(inDb)
-                val py = yOf(outDb)
-                if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+            // Grid lines at -24, -12, -6 dBFS
+            listOf(-24f, -12f, -6f).forEach { db ->
+                drawLine(
+                    grid,
+                    Offset(0f, yOf(db)),
+                    Offset(w, yOf(db)),
+                    strokeWidth = 1f,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
+                )
             }
-            drawPath(
-                path = path,
-                color = if (active) primary else primary.copy(alpha = 0.4f),
-                style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
-            )
+
+            if (telemetry.visualizerActive && telemetry.limiterHistoryInDb.size > 2) {
+                val n = telemetry.limiterHistoryInDb.size
+                val inPath = Path()
+                val outPath = Path()
+                for (i in 0 until n) {
+                    val x = (i.toFloat() / (n - 1)) * w
+                    val yIn = yOf(telemetry.limiterHistoryInDb[i])
+                    val yOut = yOf(telemetry.limiterHistoryOutDb[i])
+                    if (i == 0) {
+                        inPath.moveTo(x, yIn)
+                        outPath.moveTo(x, yOut)
+                    } else {
+                        inPath.lineTo(x, yIn)
+                        outPath.lineTo(x, yOut)
+                    }
+                }
+                drawPath(inPath, color = secondary.copy(alpha = 0.45f), style = Stroke(width = 2.dp.toPx()))
+                drawPath(outPath, color = if (active) primary else primary.copy(alpha = 0.45f), style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round))
+            } else {
+                // Static transfer curve fallback when Visualizer is inactive
+                val path = Path()
+                for (i in 0..60) {
+                    val t = i / 60f
+                    val inDb = minDb + (maxDb - minDb) * t
+                    val outDb = BiquadMath.limiterOutputDb(limiter, inDb)
+                    val px = t * w
+                    val py = yOf(outDb)
+                    if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                }
+                drawPath(
+                    path = path,
+                    color = if (active) primary else primary.copy(alpha = 0.4f),
+                    style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+
+            // Draggable ceiling threshold line
+            val cy = yOf(limiter.thresholdDb)
+            drawLine(errorCol.copy(alpha = 0.8f), Offset(0f, cy), Offset(w, cy), strokeWidth = 2.dp.toPx())
+            drawCircle(errorCol, radius = 5.dp.toPx(), center = Offset(w - 8.dp.toPx(), cy))
         }
-        Text(
-            text = String.format(Locale.US, "Ceiling %.1f dB · Ratio %.0f:1", limiter.thresholdDb, limiter.ratio),
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
-        )
+        Row(
+            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = String.format(Locale.US, "Ceiling %.1f dB · %.0f:1", limiter.thresholdDb, limiter.ratio),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (telemetry.visualizerActive) {
+                Text(
+                    text = String.format(Locale.US, "GR -%.1f dB", telemetry.limiterGrDb),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (telemetry.limiterGrDb > 0.3f) errorCol else primary,
+                )
+            }
+        }
     }
 }
 

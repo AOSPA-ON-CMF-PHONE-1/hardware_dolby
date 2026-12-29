@@ -6,6 +6,9 @@
 
 package co.aospa.dolby.eq314
 
+import kotlin.math.exp
+import kotlin.math.ln
+
 enum class Eq314Mode {
     PARAMETRIC,
     GRAPHIC,
@@ -26,6 +29,26 @@ enum class FilterType(val shortLabel: String, val apoCode: String, val displayNa
     HIGH_PASS("HP", "HPQ", "High Pass"),
     NOTCH("NO", "NO", "Notch"),
     BAND_PASS("BP", "BP", "Band Pass"),
+}
+
+enum class AudioOutputRoute(val key: String, val label: String) {
+    SPEAKER("speaker", "Speaker"),
+    WIRED("wired", "Wired"),
+    BLUETOOTH("bluetooth", "Bluetooth"),
+    USB("usb", "USB DAC"),
+}
+
+enum class Eq314Slot(val label: String) {
+    A("A"),
+    B("B"),
+}
+
+enum class TargetCurveKind(val label: String, val subtitle: String) {
+    HARMAN_IE_2019("Harman IE 2019", "Popular in-ear consumer reference"),
+    HARMAN_OE_2018("Harman OE 2018", "Over-ear studio/consumer reference"),
+    IEF_NEUTRAL("IEF Neutral", "Flat midrange with clean sub-bass"),
+    DIFFUSE_FIELD_TILT("Diffuse Field -0.8", "Studio neutral with gentle downward tilt"),
+    JM1_META("JM-1 New Meta", "Modern 5128-style balanced neutral"),
 }
 
 data class ParametricFilter(
@@ -84,6 +107,27 @@ data class Eq314Preset(
     val graphicGainsDb: List<Float> = List(ISO_31_FREQUENCIES.size) { 0f },
 )
 
+data class Eq314SlotSnapshot(
+    val mode: Eq314Mode = Eq314Mode.PARAMETRIC,
+    val preampDb: Float = 0f,
+    val parametricFilters: List<ParametricFilter> = defaultParametricFilters(),
+    val graphicGainsDb: List<Float> = List(ISO_31_FREQUENCIES.size) { 0f },
+    val activePresetName: String = "Flat",
+)
+
+data class Eq314LiveTelemetry(
+    val visualizerActive: Boolean = false,
+    val spectrumBars: List<Float> = List(48) { 0f }, // normalized 0..1 across 20Hz..20kHz
+    val inputPeakDb: Float = -60f,
+    val inputRmsDb: Float = -60f,
+    val approxLufs: Float = -60f,
+    val mbcBandInputDb: List<Float> = listOf(-60f, -60f, -60f, -60f),
+    val mbcBandGrDb: List<Float> = listOf(0f, 0f, 0f, 0f),
+    val limiterGrDb: Float = 0f,
+    val limiterHistoryInDb: List<Float> = List(48) { -40f },
+    val limiterHistoryOutDb: List<Float> = List(48) { -40f },
+)
+
 data class Eq314State(
     val enabled: Boolean = false,
     val mode: Eq314Mode = Eq314Mode.PARAMETRIC,
@@ -102,6 +146,15 @@ data class Eq314State(
     val activePresetName: String = "Flat",
     val customPresets: List<Eq314Preset> = emptyList(),
     val engineStatus: String = "Standby",
+    val activeSlot: Eq314Slot = Eq314Slot.A,
+    val slotB: Eq314SlotSnapshot = Eq314SlotSnapshot(),
+    val visualizerEnabled: Boolean = true,
+    val autoReclaimSession0: Boolean = true,
+    val perOutputAutoSwitch: Boolean = false,
+    val currentOutputRoute: AudioOutputRoute = AudioOutputRoute.SPEAKER,
+    val outputPresets: Map<String, String> = emptyMap(), // AudioOutputRoute.key -> preset name
+    val activeBandResolution: Int = 64,
+    val postEqActive: Boolean = false,
 )
 
 val ISO_31_FREQUENCIES: List<Float> =
@@ -111,6 +164,13 @@ val ISO_31_FREQUENCIES: List<Float> =
         2000f, 2500f, 3150f, 4000f, 5000f, 6300f, 8000f, 10000f, 12500f, 16000f,
         20000f,
     )
+
+/** High-density 64-band logarithmically spaced cutoff frequencies (20 Hz .. 20 kHz) for Pre-EQ. */
+val DP_64_FREQUENCIES: List<Float> =
+    List(64) { i ->
+        val t = i.toDouble() / 63.0
+        exp(ln(20.0) + t * (ln(20000.0) - ln(20.0))).toFloat()
+    }
 
 val ISO_10_INDICES: List<Int> = listOf(2, 5, 8, 11, 14, 17, 20, 23, 26, 29)
 val ISO_15_INDICES: List<Int> = listOf(1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29)

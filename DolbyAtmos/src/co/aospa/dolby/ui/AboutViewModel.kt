@@ -8,12 +8,14 @@ package co.aospa.dolby.ui
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
+import co.aospa.dolby.eq314.Eq314AudioEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -41,27 +43,40 @@ data class UpdateCheckState(
     val latestCommitDate: String = "",
     val latestCommitMessage: String = "",
     val updateAvailable: Boolean = false,
+    val isOffline: Boolean = false,
     val statusMessage: String = "Tap Check Now to verify latest updates",
     val releaseUrl: String = AboutViewModel.REPO_DOLBY_URL,
 )
 
+data class DeviceAudioInfo(
+    val deviceName: String = "${Build.MODEL} (${Build.DEVICE})",
+    val androidRelease: String = "Android ${Build.VERSION.RELEASE}",
+    val buildId: String = Build.ID,
+    val packageName: String = "co.aospa.dolby",
+    val dspStack: String = "Dolby DAP · Equalizer 314 Studio",
+)
+
 data class AboutUiState(
+    val deviceInfo: DeviceAudioInfo = DeviceAudioInfo(),
     val update: UpdateCheckState = UpdateCheckState(),
     val isLoadingChangelog: Boolean = false,
     val changelogEntries: List<ChangelogEntry> = emptyList(),
+    val changelogOffline: Boolean = false,
     val changelogError: String? = null,
 )
 
 /**
- * Handles live organization changelog fetching from AOSPA-ON-CMF-PHONE-1/changelogs and GitHub
- * auto-update checks against AOSPA-ON-CMF-PHONE-1/hardware_dolby.
+ * Handles live organization changelog fetching from AOSPA-ON-CMF-PHONE-1/changelogs, GitHub
+ * auto-update checks against AOSPA-ON-CMF-PHONE-1/hardware_dolby, and live audio stack metadata.
  */
 class AboutViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val prefs = application.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = application.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _uiState =
         MutableStateFlow(
             AboutUiState(
+                deviceInfo = DeviceAudioInfo(),
                 update =
                     UpdateCheckState(
                         autoCheckEnabled = prefs.getBoolean(KEY_AUTO_CHECK, true),
@@ -69,7 +84,8 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                         latestCommitDate = prefs.getString(KEY_LAST_SEEN_DATE, "") ?: "",
                         latestCommitMessage = prefs.getString(KEY_LAST_SEEN_MSG, "") ?: "",
                     ),
-                changelogEntries = parseChangelogMarkdown(prefs.getString(KEY_CACHED_CHANGELOG, DEFAULT_CHANGELOG) ?: DEFAULT_CHANGELOG),
+                changelogEntries =
+                    parseChangelogMarkdown(prefs.getString(KEY_CACHED_CHANGELOG, DEFAULT_CHANGELOG) ?: DEFAULT_CHANGELOG),
             )
         )
     val uiState: StateFlow<AboutUiState> = _uiState.asStateFlow()
@@ -86,6 +102,26 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(update = it.update.copy(autoCheckEnabled = enabled)) }
     }
 
+    fun buildDiagnosticsSummary(): String {
+        val info = _uiState.value.deviceInfo
+        val eqState = Eq314AudioEngine.getInstance(appContext).state.value
+        val upd = _uiState.value.update
+        return buildString {
+            appendLine("Dolby Atmos · Equalizer 314 Diagnostics")
+            appendLine("Version: ${upd.currentVersion} (${upd.buildDate})")
+            appendLine("Package: ${info.packageName}")
+            appendLine("Device: ${info.deviceName}")
+            appendLine("OS: ${info.androidRelease} · ${info.buildId}")
+            appendLine("EQ314 Status: ${eqState.engineStatus}")
+            appendLine("EQ314 Mode: ${eqState.mode.name} (${eqState.activeBandResolution}-band Pre-EQ, Post-EQ=${eqState.postEqActive})")
+            appendLine("Active Preset: ${eqState.activePresetName} (Slot ${eqState.activeSlot.label})")
+            appendLine("Output Route: ${eqState.currentOutputRoute.label}")
+            if (upd.latestCommitSha.isNotBlank()) {
+                appendLine("Upstream Commit: ${upd.latestCommitSha} (${upd.latestCommitDate})")
+            }
+        }.trimEnd()
+    }
+
     fun checkForUpdates() {
         if (_uiState.value.update.isChecking) return
         _uiState.update {
@@ -93,7 +129,8 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                 update =
                     it.update.copy(
                         isChecking = true,
-                        statusMessage = "Checking AOSPA-ON-CMF-PHONE-1 on GitHub…",
+                        isOffline = false,
+                        statusMessage = "Checking calcite branch on GitHub…",
                     )
             )
         }
@@ -125,14 +162,15 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                         update =
                             it.update.copy(
                                 isChecking = false,
+                                isOffline = false,
                                 latestCommitSha = sha,
                                 latestCommitDate = date,
                                 latestCommitMessage = msg,
                                 updateAvailable = hasUpdate,
                                 releaseUrl = htmlUrl,
                                 statusMessage =
-                                    if (hasUpdate) "New commit $sha available ($date)"
-                                    else "Up to date with calcite ($sha · $date)",
+                                    if (hasUpdate) "Update available on calcite"
+                                    else "Up to date on calcite",
                             )
                     )
                 }
@@ -143,7 +181,8 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                         update =
                             it.update.copy(
                                 isChecking = false,
-                                statusMessage = "Offline or GitHub unreachable (${e.javaClass.simpleName})",
+                                isOffline = true,
+                                statusMessage = "Unable to reach GitHub",
                             )
                     )
                 }
@@ -164,6 +203,7 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             isLoadingChangelog = false,
                             changelogEntries = parsed,
+                            changelogOffline = false,
                             changelogError = null,
                         )
                     }
@@ -171,7 +211,8 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             isLoadingChangelog = false,
-                            changelogError = "No entries in remote changelog",
+                            changelogOffline = false,
+                            changelogError = "No entries available",
                         )
                     }
                 }
@@ -180,7 +221,8 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         isLoadingChangelog = false,
-                        changelogError = "Showing cached changelog (offline)",
+                        changelogOffline = true,
+                        changelogError = "Offline · cached notes",
                     )
                 }
             }
@@ -193,7 +235,7 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
             connectTimeout = 8000
             readTimeout = 8000
             setRequestProperty("Accept", "application/vnd.github+json")
-            setRequestProperty("User-Agent", "DolbyAtmos-AOSPA-Tetris/2.0")
+            setRequestProperty("User-Agent", "DolbyAtmos-AOSPA-Tetris/3.0")
         }
         try {
             val code = conn.responseCode
@@ -208,11 +250,11 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun parseChangelogMarkdown(md: String): List<ChangelogEntry> {
         var currentDay = BUILD_DATE
-        var currentRepo = "AOSPA-ON-CMF-PHONE-1"
+        var currentRepo = "hardware_dolby"
         val entries = mutableListOf<ChangelogEntry>()
 
         val repoRegex = Regex("""^###\s+\[`([^`]+)`\]""")
-        val commitRegex = Regex("""^-\s+\[`([0-9a-fA-F]{6,12})`\]\((https?://[^)]+)\)\s+(.+?)(?:\s+\*\([^)]+\)\*)?$""")
+        val commitRegex = Regex("""^-\s+\[`([^`]+)`\]\((https?://[^)]+)\)\s+(.+?)(?:\s+\*\([^)]+\)\*)?$""")
 
         for (raw in md.lineSequence()) {
             val line = raw.trim()
@@ -249,10 +291,12 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
         private const val KEY_LAST_SEEN_MSG = "last_seen_msg"
         private const val KEY_CACHED_CHANGELOG = "cached_changelog_md"
 
-        const val APP_VERSION = "2.0.0-calcite"
+        const val APP_VERSION = "3.0.0-calcite"
+        const val APP_SHORT_VERSION = "v3.0"
         const val BUILD_DATE = "2026-12-29"
         const val MAINTAINER_NAME = "Anshuman Ahirwar"
         const val MAINTAINER_HANDLE = "@anshumanahirwar"
+        const val MAINTAINER_INITIALS = "AA"
         const val MAINTAINER_GITHUB_URL = "https://github.com/anshumanahirwar"
         const val ORG_URL = "https://github.com/AOSPA-ON-CMF-PHONE-1"
         const val REPO_DOLBY_URL = "https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby"
@@ -267,9 +311,9 @@ class AboutViewModel(application: Application) : AndroidViewModel(application) {
             """
 ## 2026-12-29
 ### [`hardware_dolby`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby)
-- [`2000001`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby) DolbyAtmos: Integrate Equalizer 314 Studio DSP (PEQ, 31-band GEQ, MBC, Limiter, Reverb, APO) *(Anshuman Ahirwar)*
-- [`2000002`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby) DolbyAtmos: Expand Volume controls with output telemetry, presets, boost, balance & all streams *(Anshuman Ahirwar)*
-- [`2000003`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby) DolbyAtmos: Add full UI customization, draggable navigation pill, About, Changelog & Auto-Update *(Anshuman Ahirwar)*
+- [`v3.0`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby) Equalizer 314 Studio: 64-band Pre-EQ + 31-band Post-EQ, live Visualizer FFT spectrum & GR metering, AutoEQ library, Custom Target EQ Generator, A/B compare, and Per-Output auto-switching
+- [`v3.0`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby) About & Updates: Redesigned Dolby Atmos identity card, live audio stack diagnostics, structured changelog, and release checker
+- [`v2.0`](https://github.com/AOSPA-ON-CMF-PHONE-1/hardware_dolby) System Volume mixer, draggable floating navigation pill, and unified JSON backup/restore
             """
 
         val Factory: ViewModelProvider.Factory =

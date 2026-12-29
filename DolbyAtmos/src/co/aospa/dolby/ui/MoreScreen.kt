@@ -20,6 +20,8 @@ import android.view.HapticFeedbackConstants
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,19 +45,23 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.OpenWith
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Upload
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.Card
@@ -70,6 +76,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -88,14 +95,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
-import java.util.Locale
+import co.aospa.dolby.R
 import kotlin.math.roundToInt
 
 private enum class MoreSubTab(val label: String) {
@@ -174,19 +182,27 @@ fun MoreScreen(
                     }
                 }
 
-                when (subTab) {
-                    MoreSubTab.CUSTOMIZE ->
-                        CustomizeSection(
-                            state = customState,
-                            viewModel = customizationViewModel,
-                            onExportFullConfigJson = onExportFullConfigJson,
-                            onImportFullConfigJson = onImportFullConfigJson,
-                        )
-                    MoreSubTab.ABOUT ->
-                        AboutSection(
-                            state = aboutState,
-                            viewModel = aboutViewModel,
-                        )
+                Crossfade(
+                    targetState = subTab,
+                    animationSpec = tween(durationMillis = 200),
+                    label = "moreSubTabCrossfade",
+                ) { activeSubTab ->
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                        when (activeSubTab) {
+                            MoreSubTab.CUSTOMIZE ->
+                                CustomizeSection(
+                                    state = customState,
+                                    viewModel = customizationViewModel,
+                                    onExportFullConfigJson = onExportFullConfigJson,
+                                    onImportFullConfigJson = onImportFullConfigJson,
+                                )
+                            MoreSubTab.ABOUT ->
+                                AboutSection(
+                                    state = aboutState,
+                                    viewModel = aboutViewModel,
+                                )
+                        }
+                    }
                 }
 
                 Spacer(Modifier.height(112.dp).navigationBarsPadding())
@@ -606,6 +622,7 @@ private fun AboutSection(
     viewModel: AboutViewModel,
 ) {
     val context = LocalContext.current
+    var showAllChangelog by rememberSaveable { mutableStateOf(false) }
 
     fun openUrl(url: String) {
         runCatching {
@@ -613,7 +630,7 @@ private fun AboutSection(
         }
     }
 
-    // 1. Maintainer Bio Card ("About Myself")
+    // 1. Flagship Dolby Atmos App Identity Hero Card
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(28.dp),
@@ -621,18 +638,21 @@ private fun AboutSection(
     ) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(
                     modifier =
-                        Modifier.size(52.dp)
-                            .clip(CircleShape)
+                        Modifier.size(54.dp)
+                            .clip(RoundedCornerShape(18.dp))
                             .background(MaterialTheme.colorScheme.primary),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Person,
+                        painter = painterResource(R.drawable.ic_dolby),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.onPrimary,
                         modifier = Modifier.size(28.dp),
@@ -641,28 +661,133 @@ private fun AboutSection(
                 Spacer(Modifier.width(14.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        text = AboutViewModel.MAINTAINER_NAME,
+                        text = "Dolby Atmos",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                     Text(
-                        text = "${AboutViewModel.MAINTAINER_HANDLE} · AOSPA / CMF Phone 1 Maintainer",
+                        text = "Equalizer 314 Studio · Paranoid Android",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primary,
+                ) {
+                    Text(
+                        text = AboutViewModel.APP_SHORT_VERSION,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            // Structured Device & Audio Stack Metadata Grid
+            Column(
+                modifier =
+                    Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                AboutMetaRow(label = "Device", value = state.deviceInfo.deviceName)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                AboutMetaRow(label = "Platform", value = "${state.deviceInfo.androidRelease} · calcite")
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                AboutMetaRow(label = "Audio Stack", value = state.deviceInfo.dspStack)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                AboutMetaRow(label = "Package", value = state.deviceInfo.packageName, mono = true)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilledTonalButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("DolbyDiagnostics", viewModel.buildDiagnosticsSummary()))
+                        Toast.makeText(context, "Copied audio stack diagnostics", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.Rounded.BugReport, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Diagnostics", maxLines = 1)
+                }
+                FilledTonalButton(
+                    onClick = { openUrl(AboutViewModel.REPO_DOLBY_URL) },
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Source Code", maxLines = 1)
+                }
+            }
+        }
+    }
+
+    // 2. Maintainer Card
+    SectionLabel(title = "Maintainer", meta = "CMF Phone 1")
+    SettingsGroup {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier =
+                        Modifier.size(46.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.secondaryContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = AboutViewModel.MAINTAINER_INITIALS,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = AboutViewModel.MAINTAINER_NAME,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.Verified,
+                            contentDescription = "Verified Maintainer",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(
+                        text = "${AboutViewModel.MAINTAINER_HANDLE} · Device & Audio Maintainer",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
             Text(
                 text =
-                    "Maintainer and bring-up developer of AOSPA / Penguin OS 17.1.1 (calcite) for the " +
-                        "Nothing CMF Phone 1 (Tetris · MediaTek Dimensity 7300 / MT6878). Built with a " +
-                        "pure-Rust MediaTek Power HAL + Laminar ADPF, custom AOSPA recovery, integrated " +
-                        "Dolby Atmos + Equalizer 314 Studio DSP, full system volume controls, and automated " +
-                        "organization changelogs.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    "AOSPA / PenguinOS (calcite) bring-up for Nothing CMF Phone 1 (Tetris · MT6878), " +
+                        "integrating Dolby Atmos, Equalizer 314 Studio DSP, and system audio tuning.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             Row(
@@ -672,56 +797,97 @@ private fun AboutSection(
                 FilledTonalButton(
                     onClick = { openUrl(AboutViewModel.MAINTAINER_GITHUB_URL) },
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("GitHub", maxLines = 1)
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("GitHub", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
                 FilledTonalButton(
                     onClick = { openUrl(AboutViewModel.ORG_URL) },
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Org", maxLines = 1)
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Org", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
                 FilledTonalButton(
                     onClick = { openUrl(AboutViewModel.REPO_CHANGELOGS_URL) },
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Logs", maxLines = 1)
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(15.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text("Logs", style = MaterialTheme.typography.labelMedium, maxLines = 1)
                 }
             }
         }
     }
 
-    // 2. Auto-Update Checker
-    SectionLabel(title = "Auto-Update Checker", meta = state.update.currentVersion)
+    // 3. Software Updates Card
+    SectionLabel(title = "Software Updates", meta = state.update.currentVersion)
     SettingsGroup {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    imageVector = if (state.update.updateAvailable) Icons.Rounded.CloudDownload else Icons.Rounded.CloudDone,
-                    contentDescription = null,
-                    tint =
-                        if (state.update.updateAvailable) MaterialTheme.colorScheme.tertiary
-                        else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp),
-                )
+                Box(
+                    modifier =
+                        Modifier.size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                when {
+                                    state.update.updateAvailable -> MaterialTheme.colorScheme.tertiaryContainer
+                                    state.update.isOffline -> MaterialTheme.colorScheme.surfaceContainerHighest
+                                    else -> MaterialTheme.colorScheme.primaryContainer
+                                }
+                            ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector =
+                            when {
+                                state.update.updateAvailable -> Icons.Rounded.CloudDownload
+                                state.update.isOffline -> Icons.Rounded.CloudOff
+                                else -> Icons.Rounded.CloudDone
+                            },
+                        contentDescription = null,
+                        tint =
+                            when {
+                                state.update.updateAvailable -> MaterialTheme.colorScheme.onTertiaryContainer
+                                state.update.isOffline -> MaterialTheme.colorScheme.onSurfaceVariant
+                                else -> MaterialTheme.colorScheme.onPrimaryContainer
+                            },
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        text = state.update.statusMessage,
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = state.update.statusMessage,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        if (state.update.latestCommitSha.isNotBlank() && !state.update.isChecking) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ) {
+                                Text(
+                                    text = state.update.latestCommitSha,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
                     if (state.update.latestCommitMessage.isNotBlank()) {
                         Text(
                             text = state.update.latestCommitMessage,
@@ -737,6 +903,8 @@ private fun AboutSection(
                 }
             }
 
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -745,7 +913,7 @@ private fun AboutSection(
                 Column(Modifier.weight(1f)) {
                     Text("Auto-Check on Launch", style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        "Automatically check AOSPA-ON-CMF-PHONE-1/hardware_dolby",
+                        "Verify latest commits on hardware_dolby",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -773,18 +941,20 @@ private fun AboutSection(
                     onClick = { openUrl(state.update.releaseUrl) },
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Rounded.OpenInNew, null, Modifier.size(16.dp))
+                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Open Repo")
+                    Text("View Commit")
                 }
             }
         }
     }
 
-    // 3. Live Organization Changelog
+    // 4. Structured Changelog Card
     SectionLabel(
-        title = "Live Changelog",
-        meta = state.changelogError ?: "${state.changelogEntries.size} recent commits",
+        title = "Recent Changes",
+        meta =
+            if (state.changelogOffline) "Cached · ${state.changelogEntries.size}"
+            else "${state.changelogEntries.size} updates",
     )
     SettingsGroup {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -794,9 +964,12 @@ private fun AboutSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Synced from AOSPA-ON-CMF-PHONE-1/changelogs",
+                    text =
+                        if (state.changelogOffline) "Showing cached release notes"
+                        else "Synced with AOSPA-ON-CMF-PHONE-1/changelogs",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
                 )
                 if (state.isLoadingChangelog) {
                     LoadingIndicator(modifier = Modifier.size(20.dp))
@@ -809,28 +982,55 @@ private fun AboutSection(
                 }
             }
 
-            state.changelogEntries.take(15).forEachIndexed { idx, entry ->
+            val visibleEntries =
+                if (showAllChangelog) state.changelogEntries.take(20)
+                else state.changelogEntries.take(5)
+
+            visibleEntries.forEachIndexed { idx, entry ->
                 Column(
                     modifier =
                         Modifier.fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable { openUrl(entry.url) }
                             .padding(vertical = 6.dp, horizontal = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            ) {
+                                Text(
+                                    text = entry.repo,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            ) {
+                                Text(
+                                    text = entry.sha,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
                         Text(
-                            text = entry.repo,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "${entry.sha} · ${entry.date}",
+                            text = entry.date,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -841,25 +1041,43 @@ private fun AboutSection(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
-                if (idx < minOf(14, state.changelogEntries.lastIndex)) {
+                if (idx < visibleEntries.lastIndex) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                }
+            }
+
+            if (state.changelogEntries.size > 5) {
+                TextButton(
+                    onClick = { showAllChangelog = !showAllChangelog },
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Icon(
+                        imageVector = if (showAllChangelog) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        if (showAllChangelog) "Show Less"
+                        else "Show All (${minOf(20, state.changelogEntries.size)})"
+                    )
                 }
             }
         }
     }
 
-    // 4. Credits & Open-Source Acknowledgments
-    SectionLabel(title = "Credits & Acknowledgments", meta = "Apache-2.0")
+    // 5. Credits & Open-Source Acknowledgments
+    SectionLabel(title = "Credits & Open-Source", meta = "Apache-2.0")
     SettingsGroup {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val credits =
                 listOf(
-                    "Anshuman Ahirwar (@anshumanahirwar)" to "CMF Phone 1 (Tetris) AOSPA bring-up, Rust Power HAL, Dolby + EQ314 integration & Volume/Customization suite",
-                    "Paranoid Android (AOSPA) & Project-PenguinOS" to "Base ROM platform, Dolby Atmos foundation & Material 3 Expressive framework",
-                    "Equalizer314 (bearinmindcat)" to "Inspiration for DynamicsProcessing parametric EQ, multiband compressor, limiter & EqualizerAPO workflow",
-                    "LineageOS, Lucy & Sreelekshman" to "Base CMF Phone 1 (Tetris / MT6878) device tree & MediaTek HAL foundations",
-                    "Roronoa ZORO" to "Porting help, testing & community feedback",
-                    "Audio EQ Cookbook & AutoEq" to "Biquad filter mathematics & headphone equalization target curves",
+                    "Paranoid Android & Project-PenguinOS" to "Dolby Atmos platform foundation & Material 3 Expressive design system",
+                    "Anshuman Ahirwar (@anshumanahirwar)" to "CMF Phone 1 (Tetris) bring-up, Equalizer 314 Studio, Volume & UI customization",
+                    "Equalizer 314 (bearinmindcat)" to "DynamicsProcessing parametric EQ, Visualizer metering, MBC/Limiter & APO architecture",
+                    "AutoEq (Jaakko Pasanen)" to "Headphone frequency-response target database & compensation curves",
+                    "Audio EQ Cookbook & Giannoulis et al." to "Biquad filter transfer functions & soft-knee dynamic range compression math",
+                    "LineageOS, Lucy, Sreelekshman & Roronoa ZORO" to "CMF Phone 1 (MT6878) hardware bring-up, testing & community contributions",
                 )
             credits.forEachIndexed { idx, (who, role) ->
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -877,5 +1095,33 @@ private fun AboutSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun AboutMetaRow(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.Default,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

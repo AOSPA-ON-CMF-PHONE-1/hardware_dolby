@@ -9,10 +9,13 @@ package co.aospa.dolby.eq314
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.ln
 
 /**
- * EqualizerAPO (.txt) and JSON serializer/parser for Equalizer314 Studio presets and full DSP
- * configurations. Compatible with AutoEq, Squig.link, Peace/EqualizerAPO, and desktop APO files.
+ * EqualizerAPO (.txt), Wavelet (GraphicEQ), Poweramp EQ JSON, and full DSP JSON codec for
+ * Equalizer 314 Studio. Compatible with AutoEq, Squig.link, Peace/EqualizerAPO, Wavelet, and
+ * Poweramp EQ presets.
  */
 object Eq314ApoCodec {
 
@@ -25,7 +28,7 @@ object Eq314ApoCodec {
     /** Exports parametric filters + preamp into standard EqualizerAPO `.txt` format. */
     fun exportApo(state: Eq314State): String {
         val sb = StringBuilder()
-        sb.appendLine("# Exported by Dolby Atmos · Equalizer314 Studio (AOSPA CMF Phone 1)")
+        sb.appendLine("# Exported by Dolby Atmos · Equalizer 314 Studio (Paranoid Android)")
         sb.appendLine(String.format(Locale.US, "Preamp: %.2f dB", state.preampDb))
         state.parametricFilters.forEachIndexed { idx, f ->
             val onOff = if (f.enabled) "ON" else "OFF"
@@ -45,31 +48,75 @@ object Eq314ApoCodec {
         return sb.toString()
     }
 
-    /**
-     * Parses an EqualizerAPO `.txt` string (both parametric `Filter N:` and `GraphicEQ:` lines)
-     * into an updated [Eq314Preset]. Returns null if no valid directives were found.
-     */
-    fun importApo(text: String, presetName: String = "Imported APO"): Eq314Preset? {
-        var preamp = 0f
-        val filters = mutableListOf<ParametricFilter>()
-        val graphicGains = MutableList(ISO_31_FREQUENCIES.size) { 0f }
-        var foundAnything = false
+    /** Exports active response as Wavelet / AutoEq `GraphicEQ:` 31-band string. */
+    fun exportWaveletGraphicEq(state: Eq314State): String {
+        val gains = BiquadMath.sample31BandGains(state)
+        val pairs =
+            ISO_31_FREQUENCIES.indices.joinToString("; ") { idx ->
+                val f = ISO_31_FREQUENCIES[idx]
+                val fStr = if (f % 1f == 0f) f.toInt().toString() else String.format(Locale.US, "%.1f", f)
+                String.format(Locale.US, "%s %.2f", fStr, gains[idx])
+            }
+        return "GraphicEQ: $pairs\n"
+    }
 
-        for (rawLine in text.lineSequence()) {
+    /**
+     * Universal preset parser supporting:
+     * 1) EqualizerAPO `Preamp:` + `Filter N:` lines
+     * 2) Wavelet / AutoEq `GraphicEQ: f1 g1; f2 g2; ...`
+     * 3) Poweramp EQ JSON preset arrays/objects (`bands` with `frequency`, `gain`, `q`, `type`)
+     */
+    fun importApo(text: String, presetName: String = "Imported Preset"): Eq314Preset? {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return null
+
+        // Try Poweramp EQ JSON format first if input looks like JSON
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            parsePowerampJson(trimmed, presetName)?.let { return it }
+        }
+
+        var preamp = 0f
+        var foundDirective = false
+        val filters = mutableListOf<ParametricFilter>()
+        val graphicPairs = mutableListOf<Pair<Float, Float>>()
+
+        for (rawLine in trimmed.lineSequence()) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#")) continue
 
-            PREAMP_REGEX.find(line)?.let { m ->
-                preamp = m.groupValues[1].toFloatOrNull()?.coerceIn(-18f, 18f) ?: 0f
-                foundAnything = true
+            PREAMP_REGEX.find(line)?.let { match ->
+                preamp = match.groupValues[1].toFloatOrNull()?.coerceIn(-18f, 18f) ?: 0f
+                foundDirective = true
                 continue
             }
 
-            FILTER_REGEX.find(line)?.let { m ->
-                val enabled = m.groupValues[1].equals("ON", ignoreCase = true)
-                val code = m.groupValues[2].uppercase(Locale.US)
-                val type =
-                    when (code) {
+            if (line.startsWith("GraphicEQ:", ignoreCase = true)) {
+                val body = line.substringAfter(":").trim()
+                for (token in body.split(";")) {
+                    val parts = token.trim().split(Regex("""\s+"""))
+                    if (parts.size >= 2) {
+                        val f = parts[0].toFloatOrNull()
+                        val g = parts[1].toFloatOrNull()
+                        if (f != null && g != null) {
+                            graphicPairs.add(f to g)
+                        }
+                    }
+                }
+                if (graphicPairs.isNotEmpty()) {
+                    foundDirective = true
+                }
+                continue
+            }
+
+            FILTER_REGEX.find(line)?.let { match ->
+                val enabled = match.groupValues[1].equals("ON", ignoreCase = true)
+                val typeCode = match.groupValues[2].uppercase(Locale.US)
+                val fc = match.groupValues[3].toFloatOrNull()?.coerceIn(20f, 20000f) ?: 1000f
+                val gain = match.groupValues[4].toFloatOrNull()?.coerceIn(-20f, 20f) ?: 0f
+                val q = match.groupValues[5].toFloatOrNull()?.coerceIn(0.1f, 18f) ?: 1.41f
+                val filterType =
+                    when (typeCode) {
+                        "PK" -> FilterType.PEAKING
                         "LSC", "LS" -> FilterType.LOW_SHELF
                         "HSC", "HS" -> FilterType.HIGH_SHELF
                         "LPQ", "LP" -> FilterType.LOW_PASS
@@ -78,73 +125,116 @@ object Eq314ApoCodec {
                         "BP" -> FilterType.BAND_PASS
                         else -> FilterType.PEAKING
                     }
-                val fc = m.groupValues[3].toFloatOrNull()?.coerceIn(20f, 20000f) ?: 1000f
-                val gain = m.groupValues[4].toFloatOrNull()?.coerceIn(-20f, 20f) ?: 0f
-                val q = m.groupValues[5].toFloatOrNull()?.coerceIn(0.1f, 12f) ?: 1.41f
                 filters.add(
                     ParametricFilter(
                         id = filters.size + 1,
                         enabled = enabled,
-                        type = type,
+                        type = filterType,
                         frequencyHz = fc,
                         gainDb = gain,
                         q = q,
                     )
                 )
-                foundAnything = true
-                continue
-            }
-
-            if (line.startsWith("GraphicEQ:", ignoreCase = true)) {
-                val pairs =
-                    line.substringAfter(":")
-                        .split(";")
-                        .mapNotNull { entry ->
-                            val parts = entry.trim().split(Regex("\\s+"))
-                            if (parts.size >= 2) {
-                                val f = parts[0].toFloatOrNull()
-                                val g = parts[1].toFloatOrNull()
-                                if (f != null && g != null) f to g else null
-                            } else null
-                        }
-                        .sortedBy { it.first }
-                if (pairs.isNotEmpty()) {
-                    for (i in ISO_31_FREQUENCIES.indices) {
-                        val targetF = ISO_31_FREQUENCIES[i]
-                        // Nearest/linear interpolation from GraphicEQ pairs
-                        val nearest =
-                            when {
-                                targetF <= pairs.first().first -> pairs.first().second
-                                targetF >= pairs.last().first -> pairs.last().second
-                                else -> {
-                                    var res = 0f
-                                    for (j in 0 until pairs.lastIndex) {
-                                        val (f0, g0) = pairs[j]
-                                        val (f1, g1) = pairs[j + 1]
-                                        if (targetF <= f1) {
-                                            val t = if (f1 > f0) (targetF - f0) / (f1 - f0) else 0f
-                                            res = g0 + (g1 - g0) * t
-                                            break
-                                        }
-                                    }
-                                    res
-                                }
-                            }
-                        graphicGains[i] = nearest.coerceIn(-20f, 20f)
-                    }
-                    foundAnything = true
-                }
+                foundDirective = true
             }
         }
 
-        if (!foundAnything) return null
+        if (!foundDirective) return null
+
+        val graphic31 =
+            if (graphicPairs.isNotEmpty()) {
+                val sorted = graphicPairs.sortedBy { it.first }
+                ISO_31_FREQUENCIES.map { targetHz ->
+                    interpolatePairs(sorted, targetHz).coerceIn(-20f, 20f)
+                }
+            } else {
+                List(ISO_31_FREQUENCIES.size) { 0f }
+            }
+
+        // If Wavelet GraphicEQ was imported without explicit Preamp, compute safe anti-clipping preamp
+        val finalPreamp =
+            if (filters.isEmpty() && graphicPairs.isNotEmpty() && abs(preamp) < 0.01f) {
+                val maxG = graphic31.maxOrNull() ?: 0f
+                if (maxG > 0.2f) (-maxG - 0.5f).coerceIn(-18f, 0f) else 0f
+            } else {
+                preamp
+            }
+
         return Eq314Preset(
             name = presetName,
             isBuiltIn = false,
-            preampDb = preamp,
-            filters = if (filters.isNotEmpty()) filters else defaultParametricFilters(),
-            graphicGainsDb = graphicGains,
+            preampDb = finalPreamp,
+            filters = if (filters.isNotEmpty()) filters.take(16) else defaultParametricFilters(),
+            graphicGainsDb = graphic31,
         )
+    }
+
+    private fun parsePowerampJson(raw: String, fallbackName: String): Eq314Preset? =
+        runCatching {
+            val rootObj =
+                if (raw.startsWith("[")) JSONArray(raw).optJSONObject(0) ?: return null
+                else JSONObject(raw)
+            val bands = rootObj.optJSONArray("bands") ?: return null
+            if (bands.length() == 0) return null
+
+            var preamp = 0f
+            val filters = mutableListOf<ParametricFilter>()
+            for (i in 0 until bands.length()) {
+                val b = bands.optJSONObject(i) ?: continue
+                val typeInt = b.optInt("type", 3)
+                val freq = b.optDouble("frequency", 1000.0).toFloat()
+                val gain = b.optDouble("gain", 0.0).toFloat().coerceIn(-20f, 20f)
+                val q = b.optDouble("q", 1.41).toFloat().coerceIn(0.1f, 18f)
+                // Poweramp type 0 = Preamp / global gain; 3 = Peaking, 4 = LowPass, 5 = HighPass, 6 = LowShelf, 7 = HighShelf
+                if (b.optString("type").equals("preamp", ignoreCase = true) || (typeInt == 0 && freq <= 1f)) {
+                    preamp = gain.coerceIn(-18f, 18f)
+                    continue
+                }
+                if (freq < 20f || freq > 20000f) continue
+                val ft =
+                    when (typeInt) {
+                        6 -> FilterType.LOW_SHELF
+                        7 -> FilterType.HIGH_SHELF
+                        4 -> FilterType.LOW_PASS
+                        5 -> FilterType.HIGH_PASS
+                        else -> FilterType.PEAKING
+                    }
+                filters.add(
+                    ParametricFilter(
+                        id = filters.size + 1,
+                        enabled = true,
+                        type = ft,
+                        frequencyHz = freq,
+                        gainDb = gain,
+                        q = q,
+                    )
+                )
+            }
+            if (filters.isEmpty()) return null
+            val name = rootObj.optString("name", fallbackName).ifBlank { fallbackName }
+            Eq314Preset(
+                name = name,
+                isBuiltIn = false,
+                preampDb = preamp,
+                filters = filters.take(16),
+                graphicGainsDb = List(ISO_31_FREQUENCIES.size) { 0f },
+            )
+        }.getOrNull()
+
+    private fun interpolatePairs(sorted: List<Pair<Float, Float>>, freqHz: Float): Float {
+        if (freqHz <= sorted.first().first) return sorted.first().second
+        if (freqHz >= sorted.last().first) return sorted.last().second
+        val logF = ln(freqHz.toDouble())
+        for (i in 0 until sorted.lastIndex) {
+            val (f0, g0) = sorted[i]
+            val (f1, g1) = sorted[i + 1]
+            if (freqHz <= f1) {
+                val denom = ln(f1.toDouble()) - ln(f0.toDouble())
+                val t = if (abs(denom) < 1e-6) 0f else ((logF - ln(f0.toDouble())) / denom).toFloat().coerceIn(0f, 1f)
+                return g0 + (g1 - g0) * t
+            }
+        }
+        return sorted.last().second
     }
 
     fun toJson(state: Eq314State): JSONObject =
@@ -158,29 +248,35 @@ object Eq314ApoCodec {
             put("virtualizerStrength", state.virtualizerStrength)
             put("activePresetName", state.activePresetName)
             put("mbcEnabled", state.mbcEnabled)
+            put("activeSlot", state.activeSlot.name)
+            put("visualizerEnabled", state.visualizerEnabled)
+            put("autoReclaimSession0", state.autoReclaimSession0)
+            put("perOutputAutoSwitch", state.perOutputAutoSwitch)
+
+            put("parametricFilters", filtersToJson(state.parametricFilters))
+            put(
+                "graphicGainsDb",
+                JSONArray().apply { state.graphicGainsDb.forEach { put(it.toDouble()) } },
+            )
 
             put(
-                "parametricFilters",
-                JSONArray().apply {
-                    state.parametricFilters.forEach { f ->
-                        put(
-                            JSONObject().apply {
-                                put("id", f.id)
-                                put("enabled", f.enabled)
-                                put("type", f.type.name)
-                                put("frequencyHz", f.frequencyHz.toDouble())
-                                put("gainDb", f.gainDb.toDouble())
-                                put("q", f.q.toDouble())
-                            }
-                        )
-                    }
+                "slotB",
+                JSONObject().apply {
+                    put("mode", state.slotB.mode.name)
+                    put("preampDb", state.slotB.preampDb.toDouble())
+                    put("activePresetName", state.slotB.activePresetName)
+                    put("parametricFilters", filtersToJson(state.slotB.parametricFilters))
+                    put(
+                        "graphicGainsDb",
+                        JSONArray().apply { state.slotB.graphicGainsDb.forEach { put(it.toDouble()) } },
+                    )
                 },
             )
 
             put(
-                "graphicGainsDb",
-                JSONArray().apply {
-                    state.graphicGainsDb.forEach { put(it.toDouble()) }
+                "outputPresets",
+                JSONObject().apply {
+                    state.outputPresets.forEach { (k, v) -> put(k, v) }
                 },
             )
 
@@ -249,28 +345,10 @@ object Eq314ApoCodec {
                             JSONObject().apply {
                                 put("name", p.name)
                                 put("preampDb", p.preampDb.toDouble())
-                                put(
-                                    "filters",
-                                    JSONArray().apply {
-                                        p.filters.forEach { f ->
-                                            put(
-                                                JSONObject().apply {
-                                                    put("id", f.id)
-                                                    put("enabled", f.enabled)
-                                                    put("type", f.type.name)
-                                                    put("frequencyHz", f.frequencyHz.toDouble())
-                                                    put("gainDb", f.gainDb.toDouble())
-                                                    put("q", f.q.toDouble())
-                                                }
-                                            )
-                                        }
-                                    },
-                                )
+                                put("filters", filtersToJson(p.filters))
                                 put(
                                     "graphicGainsDb",
-                                    JSONArray().apply {
-                                        p.graphicGainsDb.forEach { put(it.toDouble()) }
-                                    },
+                                    JSONArray().apply { p.graphicGainsDb.forEach { put(it.toDouble()) } },
                                 )
                             }
                         )
@@ -280,58 +358,62 @@ object Eq314ApoCodec {
         }
 
     fun fromJson(obj: JSONObject, fallback: Eq314State = Eq314State()): Eq314State {
-        fun parseFilters(arr: JSONArray?): List<ParametricFilter> {
-            if (arr == null || arr.length() == 0) return fallback.parametricFilters
-            return buildList {
-                for (i in 0 until arr.length()) {
-                    val f = arr.optJSONObject(i) ?: continue
-                    val type =
-                        runCatching { FilterType.valueOf(f.optString("type", "PEAKING")) }
-                            .getOrDefault(FilterType.PEAKING)
-                    add(
-                        ParametricFilter(
-                            id = f.optInt("id", i + 1),
-                            enabled = f.optBoolean("enabled", true),
-                            type = type,
-                            frequencyHz = f.optDouble("frequencyHz", 1000.0).toFloat().coerceIn(20f, 20000f),
-                            gainDb = f.optDouble("gainDb", 0.0).toFloat().coerceIn(-20f, 20f),
-                            q = f.optDouble("q", 1.41).toFloat().coerceIn(0.1f, 12f),
-                        )
-                    )
-                }
-            }
-        }
+        val mode = runCatching { Eq314Mode.valueOf(obj.optString("mode", fallback.mode.name)) }.getOrDefault(fallback.mode)
+        val res =
+            runCatching {
+                GraphicResolution.valueOf(obj.optString("graphicResolution", fallback.graphicResolution.name))
+            }.getOrDefault(fallback.graphicResolution)
+        val activeSlot =
+            runCatching { Eq314Slot.valueOf(obj.optString("activeSlot", fallback.activeSlot.name)) }
+                .getOrDefault(fallback.activeSlot)
 
-        fun parseGains(arr: JSONArray?): List<Float> {
-            if (arr == null || arr.length() != ISO_31_FREQUENCIES.size) {
-                return List(ISO_31_FREQUENCIES.size) { 0f }
-            }
-            return List(ISO_31_FREQUENCIES.size) { idx ->
-                arr.optDouble(idx, 0.0).toFloat().coerceIn(-20f, 20f)
-            }
-        }
+        val filters = parseFilters(obj.optJSONArray("parametricFilters"), fallback.parametricFilters)
+        val graphic = parseGraphic(obj.optJSONArray("graphicGainsDb"), fallback.graphicGainsDb)
+
+        val slotB =
+            obj.optJSONObject("slotB")?.let { sb ->
+                Eq314SlotSnapshot(
+                    mode = runCatching { Eq314Mode.valueOf(sb.optString("mode", Eq314Mode.PARAMETRIC.name)) }
+                        .getOrDefault(Eq314Mode.PARAMETRIC),
+                    preampDb = sb.optDouble("preampDb", 0.0).toFloat().coerceIn(-18f, 18f),
+                    parametricFilters = parseFilters(sb.optJSONArray("parametricFilters"), defaultParametricFilters()),
+                    graphicGainsDb = parseGraphic(sb.optJSONArray("graphicGainsDb"), List(ISO_31_FREQUENCIES.size) { 0f }),
+                    activePresetName = sb.optString("activePresetName", "Flat"),
+                )
+            } ?: fallback.slotB
+
+        val outputPresets =
+            obj.optJSONObject("outputPresets")?.let { op ->
+                buildMap {
+                    val keys = op.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = op.optString(k, "")
+                        if (v.isNotBlank()) put(k, v)
+                    }
+                }
+            } ?: fallback.outputPresets
 
         val mbcArr = obj.optJSONArray("mbcBands")
         val mbcBands =
             if (mbcArr != null && mbcArr.length() == 4) {
-                List(4) { i ->
-                    val b = mbcArr.optJSONObject(i)
-                    val def = defaultMbcBands()[i]
-                    if (b == null) def
-                    else MbcBandConfig(
-                        index = i,
-                        name = b.optString("name", def.name),
-                        enabled = b.optBoolean("enabled", def.enabled),
-                        cutoffHz = b.optDouble("cutoffHz", def.cutoffHz.toDouble()).toFloat().coerceIn(40f, 20000f),
-                        attackMs = b.optDouble("attackMs", def.attackMs.toDouble()).toFloat().coerceIn(1f, 200f),
-                        releaseMs = b.optDouble("releaseMs", def.releaseMs.toDouble()).toFloat().coerceIn(10f, 1000f),
-                        ratio = b.optDouble("ratio", def.ratio.toDouble()).toFloat().coerceIn(1f, 20f),
-                        thresholdDb = b.optDouble("thresholdDb", def.thresholdDb.toDouble()).toFloat().coerceIn(-60f, 0f),
-                        kneeWidthDb = b.optDouble("kneeWidthDb", def.kneeWidthDb.toDouble()).toFloat().coerceIn(0f, 24f),
-                        noiseGateThresholdDb = b.optDouble("noiseGateThresholdDb", def.noiseGateThresholdDb.toDouble()).toFloat().coerceIn(-90f, -20f),
-                        expanderRatio = b.optDouble("expanderRatio", def.expanderRatio.toDouble()).toFloat().coerceIn(1f, 8f),
-                        preGainDb = b.optDouble("preGainDb", def.preGainDb.toDouble()).toFloat().coerceIn(-12f, 12f),
-                        postGainDb = b.optDouble("postGainDb", def.postGainDb.toDouble()).toFloat().coerceIn(-12f, 12f),
+                (0 until 4).map { idx ->
+                    val o = mbcArr.getJSONObject(idx)
+                    val def = defaultMbcBands()[idx]
+                    MbcBandConfig(
+                        index = idx,
+                        name = o.optString("name", def.name),
+                        enabled = o.optBoolean("enabled", def.enabled),
+                        cutoffHz = o.optDouble("cutoffHz", def.cutoffHz.toDouble()).toFloat().coerceIn(40f, 20000f),
+                        attackMs = o.optDouble("attackMs", def.attackMs.toDouble()).toFloat().coerceIn(1f, 200f),
+                        releaseMs = o.optDouble("releaseMs", def.releaseMs.toDouble()).toFloat().coerceIn(10f, 1000f),
+                        ratio = o.optDouble("ratio", def.ratio.toDouble()).toFloat().coerceIn(1f, 20f),
+                        thresholdDb = o.optDouble("thresholdDb", def.thresholdDb.toDouble()).toFloat().coerceIn(-60f, 0f),
+                        kneeWidthDb = o.optDouble("kneeWidthDb", def.kneeWidthDb.toDouble()).toFloat().coerceIn(0f, 24f),
+                        noiseGateThresholdDb = o.optDouble("noiseGateThresholdDb", def.noiseGateThresholdDb.toDouble()).toFloat().coerceIn(-90f, -20f),
+                        expanderRatio = o.optDouble("expanderRatio", def.expanderRatio.toDouble()).toFloat().coerceIn(1f, 10f),
+                        preGainDb = o.optDouble("preGainDb", def.preGainDb.toDouble()).toFloat().coerceIn(-12f, 12f),
+                        postGainDb = o.optDouble("postGainDb", def.postGainDb.toDouble()).toFloat().coerceIn(-12f, 12f),
                     )
                 }
             } else {
@@ -342,71 +424,72 @@ object Eq314ApoCodec {
         val limiter =
             if (limObj != null) {
                 LimiterConfig(
-                    enabled = limObj.optBoolean("enabled", false),
-                    attackMs = limObj.optDouble("attackMs", 1.0).toFloat().coerceIn(0.5f, 50f),
-                    releaseMs = limObj.optDouble("releaseMs", 60.0).toFloat().coerceIn(10f, 500f),
-                    ratio = limObj.optDouble("ratio", 10.0).toFloat().coerceIn(1f, 20f),
-                    thresholdDb = limObj.optDouble("thresholdDb", -1.5).toFloat().coerceIn(-30f, 0f),
-                    postGainDb = limObj.optDouble("postGainDb", 0.0).toFloat().coerceIn(-12f, 12f),
+                    enabled = limObj.optBoolean("enabled", fallback.limiter.enabled),
+                    attackMs = limObj.optDouble("attackMs", fallback.limiter.attackMs.toDouble()).toFloat().coerceIn(0.1f, 50f),
+                    releaseMs = limObj.optDouble("releaseMs", fallback.limiter.releaseMs.toDouble()).toFloat().coerceIn(10f, 500f),
+                    ratio = limObj.optDouble("ratio", fallback.limiter.ratio.toDouble()).toFloat().coerceIn(1f, 20f),
+                    thresholdDb = limObj.optDouble("thresholdDb", fallback.limiter.thresholdDb.toDouble()).toFloat().coerceIn(-24f, 0f),
+                    postGainDb = limObj.optDouble("postGainDb", fallback.limiter.postGainDb.toDouble()).toFloat().coerceIn(-12f, 12f),
                 )
-            } else fallback.limiter
+            } else {
+                fallback.limiter
+            }
 
         val revObj = obj.optJSONObject("reverb")
         val reverb =
             if (revObj != null) {
                 ReverbConfig(
-                    enabled = revObj.optBoolean("enabled", false),
-                    roomLevelMb = revObj.optInt("roomLevelMb", -1200).coerceIn(-6000, 0),
-                    decayTimeMs = revObj.optInt("decayTimeMs", 900).coerceIn(100, 6000),
-                    diffusionPermille = revObj.optInt("diffusionPermille", 700).coerceIn(0, 1000),
-                    densityPermille = revObj.optInt("densityPermille", 700).coerceIn(0, 1000),
+                    enabled = revObj.optBoolean("enabled", fallback.reverb.enabled),
+                    roomLevelMb = revObj.optInt("roomLevelMb", fallback.reverb.roomLevelMb).coerceIn(-6000, 0),
+                    decayTimeMs = revObj.optInt("decayTimeMs", fallback.reverb.decayTimeMs).coerceIn(100, 6000),
+                    diffusionPermille = revObj.optInt("diffusionPermille", fallback.reverb.diffusionPermille).coerceIn(0, 1000),
+                    densityPermille = revObj.optInt("densityPermille", fallback.reverb.densityPermille).coerceIn(0, 1000),
                 )
-            } else fallback.reverb
+            } else {
+                fallback.reverb
+            }
 
         val balObj = obj.optJSONObject("balance")
         val balance =
             if (balObj != null) {
                 ChannelBalanceConfig(
-                    balance = balObj.optDouble("balance", 0.0).toFloat().coerceIn(-1f, 1f),
-                    leftTrimDb = balObj.optDouble("leftTrimDb", 0.0).toFloat().coerceIn(-12f, 12f),
-                    rightTrimDb = balObj.optDouble("rightTrimDb", 0.0).toFloat().coerceIn(-12f, 12f),
+                    balance = balObj.optDouble("balance", fallback.balance.balance.toDouble()).toFloat().coerceIn(-1f, 1f),
+                    leftTrimDb = balObj.optDouble("leftTrimDb", fallback.balance.leftTrimDb.toDouble()).toFloat().coerceIn(-12f, 6f),
+                    rightTrimDb = balObj.optDouble("rightTrimDb", fallback.balance.rightTrimDb.toDouble()).toFloat().coerceIn(-12f, 6f),
                 )
-            } else fallback.balance
+            } else {
+                fallback.balance
+            }
 
-        val presetsArr = obj.optJSONArray("customPresets")
+        val customArr = obj.optJSONArray("customPresets")
         val customPresets =
-            if (presetsArr != null) {
-                buildList {
-                    for (i in 0 until presetsArr.length()) {
-                        val p = presetsArr.optJSONObject(i) ?: continue
-                        val name = p.optString("name", "").trim()
-                        if (name.isNotEmpty()) {
-                            add(
-                                Eq314Preset(
-                                    name = name,
-                                    isBuiltIn = false,
-                                    preampDb = p.optDouble("preampDb", 0.0).toFloat().coerceIn(-18f, 18f),
-                                    filters = parseFilters(p.optJSONArray("filters")),
-                                    graphicGainsDb = parseGains(p.optJSONArray("graphicGainsDb")),
-                                )
-                            )
-                        }
-                    }
+            if (customArr != null) {
+                (0 until customArr.length()).mapNotNull { i ->
+                    val po = customArr.optJSONObject(i) ?: return@mapNotNull null
+                    val pname = po.optString("name", "").trim()
+                    if (pname.isEmpty()) return@mapNotNull null
+                    Eq314Preset(
+                        name = pname,
+                        isBuiltIn = false,
+                        preampDb = po.optDouble("preampDb", 0.0).toFloat().coerceIn(-18f, 18f),
+                        filters = parseFilters(po.optJSONArray("filters"), defaultParametricFilters()),
+                        graphicGainsDb = parseGraphic(po.optJSONArray("graphicGainsDb"), List(ISO_31_FREQUENCIES.size) { 0f }),
+                    )
                 }
-            } else fallback.customPresets
+            } else {
+                fallback.customPresets
+            }
 
-        return Eq314State(
+        return fallback.copy(
             enabled = obj.optBoolean("enabled", fallback.enabled),
-            mode = runCatching { Eq314Mode.valueOf(obj.optString("mode", fallback.mode.name)) }.getOrDefault(fallback.mode),
-            graphicResolution =
-                runCatching { GraphicResolution.valueOf(obj.optString("graphicResolution", fallback.graphicResolution.name)) }
-                    .getOrDefault(fallback.graphicResolution),
+            mode = mode,
+            graphicResolution = res,
             preampDb = obj.optDouble("preampDb", fallback.preampDb.toDouble()).toFloat().coerceIn(-18f, 18f),
             loudnessGainMb = obj.optInt("loudnessGainMb", fallback.loudnessGainMb).coerceIn(0, 1500),
             bassBoostStrength = obj.optInt("bassBoostStrength", fallback.bassBoostStrength).coerceIn(0, 1000),
             virtualizerStrength = obj.optInt("virtualizerStrength", fallback.virtualizerStrength).coerceIn(0, 1000),
-            parametricFilters = parseFilters(obj.optJSONArray("parametricFilters")),
-            graphicGainsDb = parseGains(obj.optJSONArray("graphicGainsDb")),
+            parametricFilters = filters,
+            graphicGainsDb = graphic,
             mbcEnabled = obj.optBoolean("mbcEnabled", fallback.mbcEnabled),
             mbcBands = mbcBands,
             limiter = limiter,
@@ -414,6 +497,51 @@ object Eq314ApoCodec {
             balance = balance,
             activePresetName = obj.optString("activePresetName", fallback.activePresetName),
             customPresets = customPresets,
+            activeSlot = activeSlot,
+            slotB = slotB,
+            visualizerEnabled = obj.optBoolean("visualizerEnabled", fallback.visualizerEnabled),
+            autoReclaimSession0 = obj.optBoolean("autoReclaimSession0", fallback.autoReclaimSession0),
+            perOutputAutoSwitch = obj.optBoolean("perOutputAutoSwitch", fallback.perOutputAutoSwitch),
+            outputPresets = outputPresets,
         )
+    }
+
+    private fun filtersToJson(filters: List<ParametricFilter>): JSONArray =
+        JSONArray().apply {
+            filters.forEach { f ->
+                put(
+                    JSONObject().apply {
+                        put("id", f.id)
+                        put("enabled", f.enabled)
+                        put("type", f.type.name)
+                        put("frequencyHz", f.frequencyHz.toDouble())
+                        put("gainDb", f.gainDb.toDouble())
+                        put("q", f.q.toDouble())
+                    }
+                )
+            }
+        }
+
+    private fun parseFilters(arr: JSONArray?, fallback: List<ParametricFilter>): List<ParametricFilter> {
+        if (arr == null || arr.length() == 0) return fallback
+        return (0 until arr.length()).mapNotNull { i ->
+            val fo = arr.optJSONObject(i) ?: return@mapNotNull null
+            ParametricFilter(
+                id = fo.optInt("id", i + 1),
+                enabled = fo.optBoolean("enabled", true),
+                type = runCatching { FilterType.valueOf(fo.optString("type", FilterType.PEAKING.name)) }
+                    .getOrDefault(FilterType.PEAKING),
+                frequencyHz = fo.optDouble("frequencyHz", 1000.0).toFloat().coerceIn(20f, 20000f),
+                gainDb = fo.optDouble("gainDb", 0.0).toFloat().coerceIn(-20f, 20f),
+                q = fo.optDouble("q", 1.41).toFloat().coerceIn(0.1f, 18f),
+            )
+        }.ifEmpty { fallback }
+    }
+
+    private fun parseGraphic(arr: JSONArray?, fallback: List<Float>): List<Float> {
+        if (arr == null || arr.length() != ISO_31_FREQUENCIES.size) return fallback
+        return List(ISO_31_FREQUENCIES.size) { i ->
+            arr.optDouble(i, 0.0).toFloat().coerceIn(-20f, 20f)
+        }
     }
 }

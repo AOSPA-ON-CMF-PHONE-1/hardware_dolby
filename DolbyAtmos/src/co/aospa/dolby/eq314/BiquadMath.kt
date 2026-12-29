@@ -7,7 +7,9 @@
 package co.aospa.dolby.eq314
 
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.log10
 import kotlin.math.max
@@ -17,8 +19,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Standard Audio EQ Cookbook biquad frequency response evaluation and dynamic-range transfer curve
- * mathematics for Equalizer314 Studio DSP.
+ * Audio EQ Cookbook & Matched Biquad frequency response evaluation and dynamic-range transfer curve
+ * mathematics for Equalizer 314 Studio DSP.
  */
 object BiquadMath {
 
@@ -31,7 +33,7 @@ object BiquadMath {
         if (!filter.enabled) return 0f
         if (
             filter.type in setOf(FilterType.PEAKING, FilterType.LOW_SHELF, FilterType.HIGH_SHELF) &&
-                kotlin.math.abs(filter.gainDb) < 0.001f
+                abs(filter.gainDb) < 0.001f
         ) {
             return 0f
         }
@@ -129,6 +131,15 @@ object BiquadMath {
         return magDb.toFloat().coerceIn(-24f, 24f)
     }
 
+    /** Evaluates only the parametric filter bank at [freqHz]. */
+    fun parametricResponseDb(filters: List<ParametricFilter>, freqHz: Float): Float {
+        var total = 0f
+        for (filter in filters) {
+            total += filterMagnitudeDb(filter, freqHz)
+        }
+        return total.coerceIn(-24f, 24f)
+    }
+
     /**
      * Evaluates the combined frequency response (in dB) for the active [Eq314State] at [freqHz],
      * optionally including [includePreamp].
@@ -140,9 +151,7 @@ object BiquadMath {
     ): Float {
         var total = if (includePreamp) state.preampDb else 0f
         if (state.mode == Eq314Mode.PARAMETRIC || state.mode == Eq314Mode.HYBRID) {
-            for (filter in state.parametricFilters) {
-                total += filterMagnitudeDb(filter, freqHz)
-            }
+            total += parametricResponseDb(state.parametricFilters, freqHz)
         }
         if (state.mode == Eq314Mode.GRAPHIC || state.mode == Eq314Mode.HYBRID) {
             total += interpolateGraphicGainDb(state.graphicGainsDb, freqHz)
@@ -171,43 +180,58 @@ object BiquadMath {
     }
 
     /**
-     * Computes the 31-band target gain array (dB) fed to Android's DynamicsProcessing Pre-EQ stage.
+     * Samples the active EQ response across arbitrary target [frequencies] (e.g., 64-band Pre-EQ or
+     * 31-band ISO fallback).
      */
-    fun sample31BandGains(state: Eq314State): FloatArray {
-        return FloatArray(ISO_31_FREQUENCIES.size) { idx ->
-            combinedResponseDb(state, ISO_31_FREQUENCIES[idx], includePreamp = false)
-                .coerceIn(-20f, 20f)
+    fun sampleGainsAt(
+        state: Eq314State,
+        frequencies: List<Float>,
+        parametricOnly: Boolean = false,
+    ): FloatArray {
+        return FloatArray(frequencies.size) { idx ->
+            val f = frequencies[idx]
+            val db =
+                if (parametricOnly) parametricResponseDb(state.parametricFilters, f)
+                else combinedResponseDb(state, f, includePreamp = false)
+            db.coerceIn(-20f, 20f)
         }
     }
+
+    /** Computes the 31-band target gain array (dB). */
+    fun sample31BandGains(state: Eq314State): FloatArray =
+        sampleGainsAt(state, ISO_31_FREQUENCIES, parametricOnly = false)
+
+    /** Computes the high-resolution 64-band Pre-EQ target gain array (dB). */
+    fun sample64BandGains(state: Eq314State, parametricOnly: Boolean = false): FloatArray =
+        sampleGainsAt(state, DP_64_FREQUENCIES, parametricOnly = parametricOnly)
 
     /**
      * Soft-knee compressor & noise-gate transfer curve (Giannoulis et al., JAES 2012):
      * maps input level in dBFS (-60..0) to output level in dBFS.
      */
     fun compressorOutputDb(band: MbcBandConfig, inputDb: Float): Float {
-        var x = inputDb + band.preGainDb
+        val x = inputDb + band.preGainDb
         val t = band.thresholdDb
         val r = max(1f, band.ratio)
         val w = max(0f, band.kneeWidthDb)
 
-        // Compression region with soft knee
         var y =
             when {
                 2f * (x - t) < -w -> x
-                2f * kotlin.math.abs(x - t) <= w && w > 0.01f -> {
+                2f * abs(x - t) <= w && w > 0.01f -> {
                     val delta = x - t + w / 2f
                     x + (1f / r - 1f) * (delta * delta) / (2f * w)
                 }
                 else -> t + (x - t) / r
             }
 
-        // Downward expander / noise gate region below noiseGateThresholdDb
+        // Noise gate / downward expander below gate threshold
         if (x < band.noiseGateThresholdDb && band.expanderRatio > 1.01f) {
             val below = band.noiseGateThresholdDb - x
             y -= below * (band.expanderRatio - 1f)
         }
 
-        return (y + band.postGainDb).coerceIn(-72f, 12f)
+        return (y + band.postGainDb).coerceIn(-60f, 0f)
     }
 
     /**
@@ -216,23 +240,23 @@ object BiquadMath {
     fun limiterOutputDb(limiter: LimiterConfig, inputDb: Float): Float {
         val t = limiter.thresholdDb
         val r = max(1f, limiter.ratio)
-        val y = if (inputDb <= t) inputDb else t + (inputDb - t) / r
-        return min(0f, y + limiter.postGainDb).coerceIn(-60f, 6f)
+        val limited = if (inputDb <= t) inputDb else t + (inputDb - t) / r
+        return min(0f, limited + limiter.postGainDb).coerceIn(-40f, 0f)
     }
 
     /** Converts logarithmic normalized position [0..1] to Hz [20..20000]. */
     fun normToFreq(norm: Float): Float {
-        val minLog = ln(20.0)
-        val maxLog = ln(20000.0)
-        return kotlin.math.exp(minLog + norm.coerceIn(0f, 1f) * (maxLog - minLog)).toFloat()
+        val clamped = norm.coerceIn(0f, 1f).toDouble()
+        val logMin = ln(20.0)
+        val logMax = ln(20000.0)
+        return exp(logMin + clamped * (logMax - logMin)).toFloat()
     }
 
     /** Converts Hz [20..20000] to logarithmic normalized position [0..1]. */
     fun freqToNorm(freqHz: Float): Float {
-        val minLog = ln(20.0)
-        val maxLog = ln(20000.0)
-        return ((ln(freqHz.coerceIn(20f, 20000f).toDouble()) - minLog) / (maxLog - minLog))
-            .toFloat()
-            .coerceIn(0f, 1f)
+        val clamped = freqHz.coerceIn(20f, 20000f).toDouble()
+        val logMin = ln(20.0)
+        val logMax = ln(20000.0)
+        return ((ln(clamped) - logMin) / (logMax - logMin)).toFloat().coerceIn(0f, 1f)
     }
 }
